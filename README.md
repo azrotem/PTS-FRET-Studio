@@ -1,62 +1,36 @@
 # PTS-FRET Studio
 
-**PTS-FRET Studio** is a modular Flask web application for planning, executing, and analyzing single-molecule FRET (smFRET) experiments on mucin Proline-Threonine-Serine (PTS) protein constructs.
+**PTS-FRET Studio** is a modular Flask web app for planning and analyzing single-molecule FRET (smFRET) experiments on mucin Proline-Threonine-Serine (PTS) constructs.
 
-The application is organized into **three independent tabs** that mirror the experimental workflow:
-1. **Construct Designer** — Design PTS sequences and mutant series, calculate biophysical properties, and export FASTA/CSV files.
-2. **Labeling & QC Planner** — Plan fluorescent dye labeling or Sortase A ligation reactions and calculate Degree of Labeling (DOL) from UV-Vis measurements.
-3. **smFRET & Polymer Analyzer** — Fit FRET efficiency histograms, convert efficiencies to inter-dye distances, and estimate polymer persistence length ($l_p$).
-
-Every tab works **completely standalone** (with its own **Load Example** button), and also includes an optional **"Send to Next Step"** button to pass construct parameters seamlessly into the next module.
+Each of the three tabs works **standalone** (with a **Load Example** button), and Step 1 can optionally hand off construct values directly to Step 2.
 
 ---
 
-## Features & Specifications
+## Features
 
-### Tab 1: Construct Designer (`design.py`)
-- **Input:**
-  - Base PTS amino acid sequence (with optional flanking scaffold containing a `[PTS]` placeholder).
-  - Sequence validation: strips whitespace/newlines, converts to uppercase, rejects empty sequences, and raises a clear error listing any characters outside the 20 standard amino acids (`ACDEFGHIKLMNPQRSTVWY`).
-  - Optional **Mutant Series Generator**: automatically generate variants from the base sequence, such as:
-    - Systematic substitutions (e.g., `P → A` or `T → S` at specified fractions or all positions).
-    - Length truncations (e.g., 50%, 75%, 100% of the PTS region).
-- **Calculations:**
-  - Sequence length, P/T/S residue counts and percentages, and estimated net charge at pH 7.4.
-  - Average molecular weight (Da / kDa) and theoretical molar extinction coefficient at 280 nm ($\varepsilon_{280}$, assuming reduced cysteines).
-- **Outputs:**
-  - Interactive comparison table and bar chart of P/T/S composition across constructs.
-  - **Download CSV** and **Download FASTA** buttons.
-  - **Send to Labeling** button (pre-fills construct name, MW, and $\varepsilon_{280}$ in Tab 2).
-  - **Load Example** button with realistic sample PTS constructs.
+### 1. Construct Designer (`design.py`)
+- **Input:** Enter PTS sequences manually or upload an `.xlsx` Excel file (names + sequences).
+- **Scaffolds:** Choose **None (PTS only)**, **HEK scaffold**, or **bac scaffold**.
+- **Validation & Variants:** Cleans and validates standard 20 amino acids; optional mutant series generator (substitutions such as `P → A` and length truncations).
+- **Outputs:** Length, P/T/S composition, net charge (pH 7.4), MW, and $\varepsilon_{280}$ in a comparison table and chart, plus **CSV/FASTA** downloads and **Send to Labeling** (passes name, rounded MW, and $\varepsilon_{280}$ to Tab 2).
 
-### Tab 2: Labeling & QC Planner (`labeling.py`)
-- **Part A — Reaction Planner:**
-  - Input protein stock concentration (µM), reaction volume (µL), dye stock concentration (mM), and target dye-to-protein molar ratio (e.g., 5:1 for maleimide dyes, or stoichiometry for Sortase A ligation).
-  - Outputs exact pipetting volumes (µL of protein stock, dye stock, and buffer) and calculates final DMSO percentage (displaying a warning if DMSO exceeds 5%).
-- **Part B — UV-Vis Degree of Labeling (DOL) Calculator:**
-  - Built-in fluorophore presets (e.g., **Alexa Fluor 488 maleimide**, **Alexa Fluor 594 maleimide**, plus a **Custom Dye** option) with their $\varepsilon_{\text{dye}}$, peak wavelength, and $CF_{280}$ correction factor.
-  - Input $A_{280}$, $A_{\text{dye}}$, protein $\varepsilon_{280}$, and path length (default 1 cm).
-  - Calculates corrected protein concentration:
-    $$C_{\text{protein}} = \frac{A_{280} - (A_{\text{dye}} \cdot CF_{280})}{\varepsilon_{280} \cdot l}$$
-  - Calculates dye concentration ($C_{\text{dye}} = \frac{A_{\text{dye}}}{\varepsilon_{\text{dye}} \cdot l}$) and **DOL (%)** ($100 \times C_{\text{dye}} / C_{\text{protein}}$) with clear QC status flags (under-labeled, optimal, or over-labeled).
-- **Outputs:**
-  - **Download CSV** summary of the reaction protocol and QC results.
-  - **Send to smFRET Analysis** button (pre-fills construct name, sequence separation $N$, and dye pair Förster radius $R_0$ in Tab 3).
-  - **Load Example** button.
+### 2. Labeling & QC Planner (`labeling.py`)
+Split into three independent calculators (run any card separately):
+- **Card A — Protein Stock Calculator:** $A_{280}$ and $\varepsilon_{280}$ (default path length `1.0 cm`, optional MW) → stock concentration in µM (and mg/mL).
+- **Card B — Reaction Planner:** Stock concentrations, target volume, and molar ratio → pipetting volumes (protein, dye, buffer) and final DMSO % (assumes 100% DMSO dye stock; flags > 5%).
+- **Card C — Post-Labeling Concentration & DOL:**
+  - **Alexa Fluor 488:** $A_{494}$, $\varepsilon_{\text{dye}} = 73{,}000\text{ M}^{-1}\text{cm}^{-1}$, $CF_{280} = 0.11$
+  - **Alexa Fluor 594:** $A_{590}$, $\varepsilon_{\text{dye}} = 92{,}000\text{ M}^{-1}\text{cm}^{-1}$, $CF_{280} = 0.56$
+  - **Custom Dye:** Editable parameters
+  - Default path length `1.0 cm`. Outputs final protein µM, final dye µM, **Protein:Dye ratio**, and **DOL (%)** with QC status flags.
+- **Outputs:** **CSV** summary download and **Load Example**.
 
-### Tab 3: smFRET & Polymer Analyzer (`smfret.py`)
-- **Input:**
-  - Upload one or more CSV files containing FRET efficiency ($E$) values (expected columns: `construct`, `sequence_length`, `fret_efficiency`), or click **Load Example** to load the built-in sample dataset from `sample_data/sample_smfret.csv`.
-  - Customizable Förster radius $R_0$ (default `5.4 nm` for Alexa Fluor 488 / 594).
-- **Calculations:**
-  - Fit a Gaussian curve to each construct's FRET efficiency histogram to extract mean $E$ and standard deviation ($\sigma$).
-  - Convert mean $E$ to inter-dye distance $R$ using:
-    $$R = R_0 \left(\frac{1}{E} - 1\right)^{1/6}$$
-  - When multiple construct lengths are present, fit a **Worm-Like Chain (WLC)** model (assuming contour length $L = N \times 0.38\text{ nm}$) to estimate the polymer **persistence length ($l_p$)**.
-- **Outputs:**
-  - Fitted FRET histogram plots and an $R$ (or $E$) vs. sequence length polymer plot.
-  - Summary table of fitted parameters ($E_{\text{mean}}$, $\sigma$, $R$, $l_p$).
-  - **Download CSV** (fitted parameters) and **Download Plot (PNG)** buttons.
+### 3. smFRET Analyzer (`smfret.py`)
+- **Inputs:** Two headerless Mathematica-style `.txt` files (or sample files via **Load Example**):
+  - **FRET histogram (`.txt`):** `{bin_center, burst_count, bin_width}`
+  - **Distance file (`_Dist.txt`):** `{"sample_name", mean_E, distance, error}` — or enter values manually (sample name, calculated distance, error in nm, optional `mean_E`).
+- **Ideal Distance (Static Förster):** Calculates $R_{\text{ideal}} = R_0\left(\frac{1}{E} - 1\right)^{1/6}$ using an editable Förster radius $R_0$ (default `5.4 nm`) and `mean_E` (falling back to the histogram's Gaussian peak $E$ if omitted).
+- **Outputs:** FRET histogram plot (bursts vs. $E$), calculated (`± error`) vs. ideal distance comparison plot, summary table, and **CSV / PNG** downloads.
 
 ---
 
@@ -64,21 +38,51 @@ Every tab works **completely standalone** (with its own **Load Example** button)
 
 ```text
 pts-fret-studio/
-├── app.py                  # Flask routes and tab navigation
-├── design.py               # Tab 1 backend: sequence validation, metrics, mutant series
-├── labeling.py             # Tab 2 backend: pipetting planner & UV-Vis DOL calculator
-├── smfret.py               # Tab 3 backend: Gaussian fitting, R calculation, WLC fit
-├── requirements.txt        # Python dependencies
-├── sample_data/
-│   └── sample_smfret.csv   # Sample smFRET dataset for one-click testing
-├── templates/
-│   ├── base.html           # Shared modern layout and top navigation tabs
-│   ├── design.html         # Tab 1 UI
-│   ├── labeling.html       # Tab 2 UI
-│   └── smfret.html         # Tab 3 UI
-├── static/
-│   └── style.css           # Clean, responsive card-based styling
-└── tests/
-    ├── test_design.py      # Unit tests for construct design & validation
-    ├── test_labeling.py    # Unit tests for reaction planner & DOL calculations
-    └── test_smfret.py      # Unit tests for Gaussian fitting & WLC model
+├── app.py              # Flask routes and tab navigation
+├── design.py           # Tab 1: validation, scaffolds, Excel import, metrics
+├── labeling.py         # Tab 2: stock, reaction planner, and DOL calculations
+├── smfret.py           # Tab 3: .txt parsing, histogram fit, ideal distance
+├── requirements.txt    # Python dependencies (incl. Flask, NumPy, SciPy, pandas, Matplotlib, openpyxl)
+├── sample_data/        # Sample .txt files for one-click testing
+├── templates/          # HTML pages (base, design, labeling, smfret)
+├── static/style.css    # Responsive card-based styling
+└── tests/              # unittest suite (test_design, test_labeling, test_smfret)
+```
+
+---
+
+## Quick Start
+
+1. **Clone and enter the folder:**
+   ```bash
+   git clone <repository-url>
+   cd pts-fret-studio
+   ```
+
+2. **Create and activate a virtual environment:**
+   - **Windows (PowerShell):**
+     ```powershell
+     python -m venv .venv
+     .\.venv\Scripts\Activate.ps1
+     ```
+   - **macOS / Linux:**
+     ```bash
+     python3 -m venv .venv
+     source .venv/bin/activate
+     ```
+
+3. **Install dependencies and run:**
+   ```bash
+   pip install -r requirements.txt
+   python app.py
+   ```
+
+Open the URL printed in the terminal (usually `http://127.0.0.1:5000`) and use the top navigation bar to open any tab.
+
+---
+
+## Running Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
