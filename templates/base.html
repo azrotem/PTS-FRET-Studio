@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}PTS-FRET Studio{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <span class="brand-mark">PF</span>
+        <div>
+          <strong>PTS-FRET Studio</strong>
+          <small>Single-molecule FRET workflow</small>
+        </div>
+      </div>
+    </header>
+    <nav class="tabs" aria-label="Workflow tabs">
+      <a class="{% if request.endpoint == 'design' or request.endpoint == 'calculate_design' or request.endpoint in ('design_example','send_to_labeling') %}active{% endif %}" href="{{ url_for('design') }}">
+        <span>1</span> Construct Designer
+      </a>
+      <a class="{% if request.endpoint == 'labeling' or request.endpoint in ('labeling_example','send_to_smfret') %}active{% endif %}" href="{{ url_for('labeling') }}">
+        <span>2</span> Labeling &amp; QC
+      </a>
+      <a class="{% if request.endpoint == 'smfret' or request.endpoint == 'smfret_example' %}active{% endif %}" href="{{ url_for('smfret') }}">
+        <span>3</span> smFRET Analyzer
+      </a>
+    </nav>
+    <main>{% block content %}{% endblock %}</main>
+  </body>
+</html>

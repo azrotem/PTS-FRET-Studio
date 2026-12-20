@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% block title %}Labeling &amp; QC - PTS-FRET Studio{% endblock %}
+{% block content %}
+<section class="workflow-heading">
+  <div><p class="step-kicker">Step 2</p><h1>Labeling &amp; QC Planner</h1></div>
+  <form method="post" action="{{ url_for('labeling_example') }}">
+    <button class="button secondary" type="submit">Load Example</button>
+  </form>
+</section>
+
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+{% if stock_error %}<div class="alert error" role="alert">{{ stock_error }}</div>{% endif %}
+{% if reaction_error %}<div class="alert error" role="alert">{{ reaction_error }}</div>{% endif %}
+{% if dol_error %}<div class="alert error" role="alert">{{ dol_error }}</div>{% endif %}
+
+<div class="layout-grid">
+  <section class="card">
+    <h2>Card A — Protein Stock Concentration Calculator</h2>
+    <form method="post" action="{{ url_for('labeling') }}">
+      <input type="hidden" name="action" value="stock">
+      <div class="form-grid">
+        <label>A<sub>280</sub>
+          <input name="stock_a280" type="number" min="0" step="any" value="{{ form.stock_a280 }}" required>
+        </label>
+        <label>Protein &epsilon;<sub>280</sub> (M<sup>-1</sup>cm<sup>-1</sup>)
+          <input name="stock_protein_epsilon" type="number" min="0" step="any" value="{{ form.stock_protein_epsilon }}" required>
+        </label>
+        <label>Path length (cm)
+          <input name="stock_path_length" type="number" min="0" step="any" value="{{ form.stock_path_length }}" required>
+        </label>
+        <label>Molecular weight (Da, optional)
+          <input name="molecular_weight_da" type="number" min="0" step="any" value="{{ form.molecular_weight_da }}">
+        </label>
+      </div>
+      <button class="button primary" type="submit">Calculate stock concentration</button>
+    </form>
+    {% if stock_result %}
+    <dl class="metric-grid compact result-grid">
+      <div><dt>Stock protein concentration</dt><dd>{{ "%.2f"|format(stock_result.protein_concentration_um) }} &micro;M</dd></div>
+      {% if stock_result.concentration_mg_ml is not none %}
+      <div><dt>Mass concentration</dt><dd>{{ "%.3f"|format(stock_result.concentration_mg_ml) }} mg/mL</dd></div>
+      {% endif %}
+    </dl>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Card B — Labeling Reaction Planner</h2>
+    <form method="post" action="{{ url_for('labeling') }}">
+      <input type="hidden" name="action" value="reaction">
+      <div class="form-grid">
+        <label>Protein stock concentration (&micro;M)
+          <input name="protein_um" type="number" min="0" step="any" value="{{ form.protein_um }}" required>
+        </label>
+        <label>Target reaction volume (&micro;L)
+          <input name="volume_ul" type="number" min="0" step="any" value="{{ form.volume_ul }}" required>
+        </label>
+        <label>Dye stock concentration (mM)
+          <input name="dye_mm" type="number" min="0" step="any" value="{{ form.dye_mm }}" required>
+        </label>
+        <label>Desired dye:protein molar ratio
+          <input name="target_ratio" type="number" min="0" step="any" value="{{ form.target_ratio }}" required>
+        </label>
+      </div>
+      <button class="button primary" type="submit">Plan reaction</button>
+    </form>
+    {% if protocol %}
+    <dl class="metric-grid compact result-grid">
+      <div><dt>Protein stock</dt><dd>{{ "%.2f"|format(protocol.protein_volume_ul) }} &micro;L</dd></div>
+      <div><dt>Dye stock</dt><dd>{{ "%.2f"|format(protocol.dye_volume_ul) }} &micro;L</dd></div>
+      <div><dt>Buffer</dt><dd>{{ "%.2f"|format(protocol.buffer_volume_ul) }} &micro;L</dd></div>
+      <div><dt>Final DMSO (100% DMSO dye stock)</dt><dd>{{ "%.2f"|format(protocol.dmso_percent) }}%</dd></div>
+    </dl>
+    {% if protocol.dmso_warning %}<div class="alert warning">Final DMSO exceeds 5%.</div>{% endif %}
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Card C — Post-Labeling Concentration &amp; DOL Calculator</h2>
+    <form method="post" action="{{ url_for('labeling') }}">
+      <input type="hidden" name="action" value="dol">
+      <label>Dye
+        <select id="dye-preset" name="dye_preset">
+          {% for preset_name in presets %}
+          <option value="{{ preset_name }}" {% if preset_name == form.dye_preset %}selected{% endif %}>{{ preset_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <div class="form-grid">
+        <label>A<sub>280</sub>
+          <input name="a280" type="number" min="0" step="any" value="{{ form.a280 }}" required>
+        </label>
+        <label><span id="dye-absorbance-label" {% if dye_absorbance_wavelength %}aria-label="A{{ dye_absorbance_wavelength }}"{% endif %}>{% if dye_absorbance_wavelength %}A<sub>{{ dye_absorbance_wavelength }}</sub>{% else %}A dye{% endif %}</span>
+          <input name="adye" type="number" min="0" step="any" value="{{ form.adye }}" required>
+        </label>
+        <label>Protein &epsilon;<sub>280</sub> (M<sup>-1</sup>cm<sup>-1</sup>)
+          <input name="protein_epsilon" type="number" min="0" step="any" value="{{ form.protein_epsilon }}" required>
+        </label>
+        <label>Dye &epsilon; (M<sup>-1</sup>cm<sup>-1</sup>)
+          <input id="dye-epsilon" name="dye_epsilon" type="number" min="0" step="any" value="{{ form.dye_epsilon }}" {% if form.dye_preset != "Custom Dye" %}readonly{% endif %} required>
+        </label>
+        <label>CF<sub>280</sub>
+          <input id="cf280" name="cf280" type="number" min="0" step="any" value="{{ form.cf280 }}" {% if form.dye_preset != "Custom Dye" %}readonly{% endif %} required>
+        </label>
+        <label>Path length (cm)
+          <input name="path_length" type="number" min="0" step="any" value="{{ form.path_length }}" required>
+        </label>
+      </div>
+      <button class="button primary" type="submit">Calculate post-labeling results</button>
+    </form>
+    {% if dol %}
+    <dl class="metric-grid compact result-grid">
+      <div><dt>Final protein concentration</dt><dd>{{ "%.2f"|format(dol.protein_concentration_um) }} &micro;M</dd></div>
+      <div><dt>Final dye concentration</dt><dd>{{ "%.2f"|format(dol.dye_concentration_um) }} &micro;M</dd></div>
+      <div><dt>Protein:Dye ratio</dt><dd>{{ dol.protein_dye_ratio }}</dd></div>
+      <div><dt>DOL</dt><dd>{{ "%.2f"|format(dol.dol_percent) }}%</dd></div>
+    </dl>
+    <div class="dol-result"><strong>{{ dol.status }}</strong></div>
+    {% endif %}
+  </section>
+</div>
+
+{% if protocol or dol %}
+<div class="actions">
+  <form method="post" action="{{ url_for('download_labeling_csv') }}">
+    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    {% if protocol %}
+    <input type="hidden" name="protein_volume_ul" value="{{ protocol.protein_volume_ul }}">
+    <input type="hidden" name="dye_volume_ul" value="{{ protocol.dye_volume_ul }}">
+    <input type="hidden" name="buffer_volume_ul" value="{{ protocol.buffer_volume_ul }}">
+    <input type="hidden" name="dmso_percent" value="{{ protocol.dmso_percent }}">
+    {% endif %}
+    {% if dol %}
+    <input type="hidden" name="dol_percent" value="{{ dol.dol_percent }}">
+    <input type="hidden" name="status" value="{{ dol.status }}">
+    {% endif %}
+    <button class="button secondary" type="submit">Download CSV</button>
+  </form>
+  <form method="post" action="{{ url_for('send_to_smfret') }}">
+    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    <button class="button next" type="submit">Send to smFRET &rarr;</button>
+  </form>
+</div>
+{% endif %}
+
+<script>
+  (() => {
+    const presets = {
+      "Alexa Fluor 488": { wavelength: "494", epsilon: "73000", correction: "0.11" },
+      "Alexa Fluor 594": { wavelength: "590", epsilon: "92000", correction: "0.56" }
+    };
+    const dye = document.getElementById("dye-preset");
+    const absorbanceLabel = document.getElementById("dye-absorbance-label");
+    const epsilon = document.getElementById("dye-epsilon");
+    const correction = document.getElementById("cf280");
+
+    function updateDyeFields() {
+      const preset = presets[dye.value];
+      if (preset) {
+        absorbanceLabel.innerHTML = `A<sub>${preset.wavelength}</sub>`;
+        absorbanceLabel.setAttribute("aria-label", `A${preset.wavelength}`);
+        epsilon.value = preset.epsilon;
+        correction.value = preset.correction;
+        epsilon.readOnly = true;
+        correction.readOnly = true;
+      } else {
+        absorbanceLabel.textContent = "A dye";
+        absorbanceLabel.removeAttribute("aria-label");
+        epsilon.readOnly = false;
+        correction.readOnly = false;
+      }
+    }
+
+    dye.addEventListener("change", updateDyeFields);
+    updateDyeFields();
+  })();
+</script>
+{% endblock %}

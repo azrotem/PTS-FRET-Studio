@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}smFRET Analyzer - PTS-FRET Studio{% endblock %}
+{% block content %}
+<section class="workflow-heading">
+  <div><p class="step-kicker">Step 3</p><h1>smFRET &amp; Distance Analyzer</h1></div>
+  <form method="post" action="{{ url_for('smfret_example') }}">
+    <button class="button secondary" type="submit">Load Example</button>
+  </form>
+</section>
+
+{% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <h2>FRET Histogram and Distance Input</h2>
+  <form method="post" action="{{ url_for('smfret') }}" enctype="multipart/form-data">
+    <div class="form-grid">
+      <label style="white-space: nowrap">FRET histogram (.txt): {bin_center, burst_count, bin_width}
+        <input name="histogram_file" type="file" accept=".txt,text/plain" required>
+      </label>
+      <label style="white-space: nowrap">Förster radius R<sub>0</sub> (nm)
+        <input name="r0" type="number" min="0" step="any" value="{{ r0 }}" required>
+      </label>
+      <label style="white-space: nowrap">Calculated distance input
+        <select id="distance-mode" name="distance_mode">
+          <option value="upload" selected>Upload distance .txt file</option>
+          <option value="manual">Enter manually</option>
+        </select>
+      </label>
+    </div>
+
+    <div id="distance-file-fields" class="form-grid">
+      <label style="white-space: nowrap">Calculated distance and error (.txt)
+        <input id="distance-file" name="distance_file" type="file" accept=".txt,text/plain" required>
+      </label>
+    </div>
+
+    <div id="manual-distance-fields" class="form-grid" hidden>
+      <label style="white-space: nowrap">Sample name
+        <input id="sample-name" name="sample_name" value="{{ construct_name }}">
+      </label>
+      <label style="white-space: nowrap">Calculated distance (nm)
+        <input id="calculated-distance" name="calculated_distance_nm" type="number" min="0" step="any">
+      </label>
+      <label style="white-space: nowrap">Distance error (nm)
+        <input id="distance-error" name="error_nm" type="number" min="0" step="any">
+      </label>
+      <label style="white-space: nowrap">Mean FRET efficiency E (optional)
+        <input name="mean_E" type="number" step="any" min="0" max="1">
+      </label>
+    </div>
+
+    <button class="button primary" type="submit">Analyze distances</button>
+  </form>
+</section>
+
+{% if results %}
+<section class="card table-card">
+  <h2>Distance Summary</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Sample Name</th>
+        <th>Mean FRET efficiency (E)</th>
+        <th>R<sub>0</sub> (nm)</th>
+        <th>Ideal Distance (nm)</th>
+        <th>Calculated Distance (nm)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in results %}
+      <tr>
+        <td>{{ row.sample_name }}</td>
+        <td>{{ "%.6f"|format(row.mean_E) }}</td>
+        <td>{{ "%.3f"|format(row.R0_nm) }}</td>
+        <td>{{ "%.3f"|format(row.ideal_distance_nm) }}</td>
+        <td>{{ "%.3f"|format(row.calculated_distance_nm) }} &plusmn; {{ "%.3f"|format(row.error_nm) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card plot-card">
+  <h2>Plot 1 — FRET Histogram</h2>
+  <img src="{{ histogram_plot_url }}" alt="Bursts versus FRET efficiency histogram">
+</section>
+
+<section class="card plot-card">
+  <h2>Plot 2 — Distance Comparison</h2>
+  <img src="{{ distance_plot_url }}" alt="Calculated distance with error bars compared with ideal static Förster distance">
+</section>
+
+<div class="actions">
+  <form method="post" action="{{ url_for('download_smfret_csv') }}">
+    <input type="hidden" name="results_json" value="{{ results_json|forceescape }}">
+    <button class="button secondary" type="submit">Download CSV</button>
+  </form>
+  <form method="post" action="{{ url_for('download_smfret_plot') }}">
+    <input type="hidden" name="histogram_json" value="{{ histogram_json|forceescape }}">
+    <input type="hidden" name="results_json" value="{{ results_json|forceescape }}">
+    <button class="button secondary" type="submit">Download Plot (PNG)</button>
+  </form>
+</div>
+{% endif %}
+
+<script>
+  (() => {
+    const mode = document.getElementById("distance-mode");
+    const fileFields = document.getElementById("distance-file-fields");
+    const manualFields = document.getElementById("manual-distance-fields");
+    const distanceFile = document.getElementById("distance-file");
+    const manualInputs = [
+      document.getElementById("sample-name"),
+      document.getElementById("calculated-distance"),
+      document.getElementById("distance-error")
+    ];
+
+    function updateDistanceMode() {
+      const manual = mode.value === "manual";
+      fileFields.hidden = manual;
+      manualFields.hidden = !manual;
+      distanceFile.required = !manual;
+      manualInputs.forEach((input) => { input.required = manual; });
+    }
+
+    mode.addEventListener("change", updateDistanceMode);
+    updateDistanceMode();
+  })();
+</script>
+{% endblock %}

@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Construct Designer - PTS-FRET Studio{% endblock %}
+{% block content %}
+<section class="workflow-heading">
+  <div>
+    <p class="step-kicker">Step 1</p>
+    <h1>Construct Designer</h1>
+  </div>
+  <form method="post" action="{{ url_for('design_example') }}">
+    <button class="button secondary" type="submit">Load Example</button>
+  </form>
+</section>
+
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+<div class="layout-grid">
+  <section class="card">
+    <h2>Construct input</h2>
+    <form method="post" action="{{ url_for('calculate_design') }}" enctype="multipart/form-data">
+      <label>Construct name
+        <input name="construct_name" value="{{ form.construct_name }}">
+      </label>
+      <label>PTS amino acid sequence
+        <textarea name="sequence" rows="6" placeholder="Enter a sequence, or upload an Excel file">{{ form.sequence }}</textarea>
+      </label>
+      <label>Scaffold
+        <select name="scaffold">
+          <option value="none" {% if form.scaffold == "none" %}selected{% endif %}>None (PTS only)</option>
+          <option value="hek" {% if form.scaffold == "hek" %}selected{% endif %}>HEK scaffold</option>
+          <option value="bac" {% if form.scaffold == "bac" %}selected{% endif %}>bac scaffold</option>
+        </select>
+      </label>
+      <label>Excel constructs (.xlsx)
+        <input name="excel_file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        <small>Include columns named construct_name and pts_sequence (or construct/name and sequence/pts).</small>
+      </label>
+      <details>
+        <summary>Optional mutant series</summary>
+        <div class="form-grid three">
+          <label>Replace
+            <input name="mutant_from" maxlength="1" value="{{ form.mutant_from }}" placeholder="P">
+          </label>
+          <label>With
+            <input name="mutant_to" maxlength="1" value="{{ form.mutant_to }}" placeholder="A">
+          </label>
+          <label>Length fraction
+            <input name="fraction" type="number" min="0.01" max="1" step="0.01" value="{{ form.fraction }}">
+          </label>
+        </div>
+      </details>
+      <button class="button primary" type="submit">Calculate</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Calculated properties</h2>
+    {% if metrics %}
+      <dl class="metric-grid">
+        <div><dt>Length</dt><dd>{{ metrics.length }} aa</dd></div>
+        <div><dt>Net charge at pH 7.4</dt><dd>{{ "%.2f"|format(metrics.net_charge) }}</dd></div>
+        <div><dt>Molecular weight</dt><dd>{{ "%.2f"|format(metrics.molecular_weight_kda) }} kDa</dd></div>
+        <div><dt>&epsilon;<sub>280</sub></dt><dd>{{ "%.0f"|format(metrics.extinction_coefficient) }} M<sup>-1</sup>cm<sup>-1</sup></dd></div>
+        <div><dt>P / T / S</dt><dd>{{ metrics.P_count }} / {{ metrics.T_count }} / {{ metrics.S_count }}</dd></div>
+        <div><dt>PTS content</dt><dd>{{ "%.1f"|format(metrics.PTS_percent) }}%</dd></div>
+      </dl>
+      <div class="composition-bar" title="P/T/S composition">
+        <span class="proline" style="width: {{ metrics.P_percent }}%"></span>
+        <span class="threonine" style="width: {{ metrics.T_percent }}%"></span>
+        <span class="serine" style="width: {{ metrics.S_percent }}%"></span>
+      </div>
+      <div class="legend"><span><i class="proline"></i>P</span><span><i class="threonine"></i>T</span><span><i class="serine"></i>S</span></div>
+      <p class="muted">Showing: {{ metrics.name }}</p>
+    {% else %}
+      <p class="muted">Enter a sequence to calculate properties.</p>
+    {% endif %}
+  </section>
+</div>
+
+{% if constructs|length > 1 %}
+<section class="card table-card">
+  <h2>Uploaded constructs</h2>
+  <table>
+    <thead><tr><th>Construct</th><th>Length</th><th>P / T / S</th><th>MW (kDa)</th><th>Final sequence</th></tr></thead>
+    <tbody>
+      {% for construct in constructs %}
+      <tr>
+        <td>{{ construct.name }}</td>
+        <td>{{ construct.length }}</td>
+        <td>{{ construct.P_count }} / {{ construct.T_count }} / {{ construct.S_count }}</td>
+        <td>{{ "%.2f"|format(construct.molecular_weight_kda) }}</td>
+        <td class="sequence-cell">{{ construct.sequence }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if mutants %}
+<section class="card table-card">
+  <h2>Construct comparison</h2>
+  <table>
+    <thead><tr><th>Name</th><th>Length</th><th>P%</th><th>T%</th><th>S%</th><th>MW (kDa)</th><th>Final sequence</th></tr></thead>
+    <tbody>
+      {% for mutant in mutants %}
+      <tr><td>{{ mutant.name }}</td><td>{{ mutant.length }}</td><td>{{ "%.1f"|format(mutant.P_percent) }}</td><td>{{ "%.1f"|format(mutant.T_percent) }}</td><td>{{ "%.1f"|format(mutant.S_percent) }}</td><td>{{ "%.2f"|format(mutant.molecular_weight_kda) }}</td><td class="sequence-cell">{{ mutant.sequence }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<div class="actions">
+  {% if metrics %}
+  <form method="post" action="{{ url_for('download_design_csv') }}">
+    <input type="hidden" name="final_sequence" value="{{ metrics.sequence }}">
+    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    <button class="button secondary" type="submit">Download CSV</button>
+  </form>
+  <form method="post" action="{{ url_for('download_design_fasta') }}">
+    <input type="hidden" name="final_sequence" value="{{ metrics.sequence }}">
+    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    <button class="button secondary" type="submit">Download FASTA</button>
+  </form>
+  <form method="post" action="{{ url_for('send_to_labeling') }}">
+    <input type="hidden" name="final_sequence" value="{{ metrics.sequence }}">
+    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    <button class="button next" type="submit">Send to Labeling &rarr;</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}
