@@ -55,6 +55,7 @@ def plan_reaction(
         "final_protein_um": final_protein_um,
         "dmso_percent": dmso_percent,
         "dmso_warning": dmso_percent > 5.0,
+        "dye_volume_warning": dye_ul < 1.0,
     }
 
 
@@ -96,6 +97,7 @@ def calculate_dol(
     dye_epsilon: float,
     cf280: float,
     path_length_cm: float = 1.0,
+    number_of_sites: int = 1,
 ) -> dict:
     """Calculate corrected protein/dye concentrations and DOL percentage."""
     for name, value in (
@@ -108,16 +110,26 @@ def calculate_dol(
         raise ValueError("Extinction coefficients and path length must be positive")
     if cf280 < 0:
         raise ValueError("CF280 must be non-negative")
+    if number_of_sites not in (1, 2):
+        raise ValueError("Number of labeling sites must be 1 or 2")
 
-    protein_concentration_m = (a280 - adye * cf280) / (protein_epsilon * path_length_cm)
+    corrected_absorbance = a280 - adye * cf280
+    if corrected_absorbance <= 0:
+        raise ValueError(
+            "Corrected absorbance (A280 - A_dye * CF280) must be greater than zero."
+        )
+    protein_concentration_m = corrected_absorbance / (protein_epsilon * path_length_cm)
     if protein_concentration_m <= 0:
-        raise ValueError("Corrected protein concentration must be positive")
+        raise ValueError("Corrected protein concentration must be positive.")
     dye_concentration_m = adye / (dye_epsilon * path_length_cm)
     dye_per_protein = dye_concentration_m / protein_concentration_m
     dol_percent = 100.0 * dye_per_protein
-    if dol_percent < 50:
+    target_dol_percent = number_of_sites * 100.0
+    lower_optimal_dol_percent = target_dol_percent * 0.5
+    upper_optimal_dol_percent = target_dol_percent * 1.5
+    if dol_percent < lower_optimal_dol_percent:
         status = "under-labeled"
-    elif dol_percent <= 150:
+    elif dol_percent <= upper_optimal_dol_percent:
         status = "optimal"
     else:
         status = "over-labeled"
@@ -133,6 +145,11 @@ def calculate_dol(
         "status": status,
         "qc_status": status,
         "corrected_protein_concentration": protein_concentration_m,
+        "corrected_absorbance": corrected_absorbance,
+        "number_of_sites": number_of_sites,
+        "target_dol_percent": target_dol_percent,
+        "lower_optimal_dol_percent": lower_optimal_dol_percent,
+        "upper_optimal_dol_percent": upper_optimal_dol_percent,
     }
 
 
@@ -143,6 +160,7 @@ def calculate_degree_of_labeling(
     dye_epsilon: float,
     cf280: float,
     path_length_cm: float = 1.0,
+    number_of_sites: int = 1,
 ) -> dict:
     return calculate_dol(
         a280,
@@ -151,4 +169,24 @@ def calculate_degree_of_labeling(
         dye_epsilon,
         cf280,
         path_length_cm,
+        number_of_sites,
     )
+
+
+def normalize_dol_result(result: Optional[dict]) -> Optional[dict]:
+    """Fill DOL range fields missing from results stored in older session cookies."""
+    if result is None:
+        return None
+    normalized = dict(result)
+    try:
+        number_of_sites = int(normalized.get("number_of_sites", 1))
+    except (TypeError, ValueError):
+        number_of_sites = 1
+    if number_of_sites not in (1, 2):
+        number_of_sites = 1
+    target_dol_percent = number_of_sites * 100.0
+    normalized.setdefault("number_of_sites", number_of_sites)
+    normalized.setdefault("target_dol_percent", target_dol_percent)
+    normalized.setdefault("lower_optimal_dol_percent", target_dol_percent * 0.5)
+    normalized.setdefault("upper_optimal_dol_percent", target_dol_percent * 1.5)
+    return normalized

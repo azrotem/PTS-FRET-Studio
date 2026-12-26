@@ -3,7 +3,8 @@
 {% block content %}
 <section class="workflow-heading">
   <div><p class="step-kicker">Step 3</p><h1>smFRET &amp; Distance Analyzer</h1></div>
-  <form method="post" action="{{ url_for('smfret_example') }}">
+  <form method="get" action="{{ url_for('smfret') }}">
+    <input type="hidden" name="example" value="1">
     <button class="button secondary" type="submit">Load Example</button>
   </form>
 </section>
@@ -11,45 +12,60 @@
 {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
 
 <section class="card">
-  <h2>FRET Histogram and Distance Input</h2>
+  <h2>Multiple Sample Analysis</h2>
+  <p>Add one histogram and either a distance file or manual distance entry for each sample.</p>
   <form method="post" action="{{ url_for('smfret') }}" enctype="multipart/form-data">
+    <input id="sample-count" type="hidden" name="sample_count" value="1">
     <div class="form-grid">
-      <label style="white-space: nowrap">FRET histogram (.txt): {bin_center, burst_count, bin_width}
-        <input name="histogram_file" type="file" accept=".txt,text/plain" required>
-      </label>
       <label style="white-space: nowrap">Förster radius R<sub>0</sub> (nm)
+        <span class="help-tip" tabindex="0" role="img" title="The Förster radius is the donor–acceptor distance at which FRET efficiency is 50%." aria-label="R0: donor-acceptor distance at which FRET efficiency is 50 percent">?</span>
         <input name="r0" type="number" min="0" step="any" value="{{ r0 }}" required>
       </label>
-      <label style="white-space: nowrap">Calculated distance input
-        <select id="distance-mode" name="distance_mode">
-          <option value="upload" selected>Upload distance .txt file</option>
-          <option value="manual">Enter manually</option>
-        </select>
+      <label class="checkbox-label">
+        <span>Overlay single Gaussian fit per histogram</span>
+        <input type="checkbox" name="include_gaussian" value="1" {% if include_gaussian %}checked{% endif %}>
       </label>
     </div>
 
-    <div id="distance-file-fields" class="form-grid">
-      <label style="white-space: nowrap">Calculated distance and error (.txt)
-        <input id="distance-file" name="distance_file" type="file" accept=".txt,text/plain" required>
-      </label>
+    <div id="sample-rows">
+      <section class="card sample-row" data-index="0">
+        <h3>Sample 1</h3>
+        <div class="form-grid">
+          <label style="white-space: nowrap">FRET histogram (.txt): {bin_center, burst_count, bin_width}
+            <span class="help-tip" tabindex="0" role="img" title="Upload a plain-text file with one {bin center, burst count, bin width} row per line." aria-label="Histogram text file format: bin center, burst count, and bin width on each row">?</span>
+            <input data-base-name="histogram_file" name="histogram_file_0" type="file" accept=".txt,text/plain" required>
+          </label>
+          <label style="white-space: nowrap">Calculated distance input
+            <select data-base-name="distance_mode" name="distance_mode_0" class="distance-mode">
+              <option value="upload" selected>Upload distance .txt file</option>
+              <option value="manual">Enter manually</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-grid upload-fields">
+          <label style="white-space: nowrap">Calculated distance and error (.txt)
+            <span class="help-tip" tabindex="0" role="img" title='Upload rows in the form {"sample name", mean E, distance in nm, error in nm}.' aria-label="Distance text file format: sample name, mean FRET efficiency, distance in nanometers, and error in nanometers">?</span>
+            <input data-base-name="distance_file" name="distance_file_0" type="file" accept=".txt,text/plain" required>
+          </label>
+        </div>
+        <div class="form-grid manual-fields" hidden>
+          <label style="white-space: nowrap">Sample name
+            <input data-base-name="sample_name" name="sample_name_0" value="{{ construct_name }}">
+          </label>
+          <label style="white-space: nowrap">Calculated distance (nm)
+            <input data-base-name="calculated_distance_nm" name="calculated_distance_nm_0" type="number" min="0" step="any">
+          </label>
+          <label style="white-space: nowrap">Distance error (nm)
+            <input data-base-name="error_nm" name="error_nm_0" type="number" min="0" step="any">
+          </label>
+          <label style="white-space: nowrap">Mean FRET efficiency E (optional)
+            <input data-base-name="mean_E" name="mean_E_0" type="number" step="any" min="0" max="1">
+          </label>
+        </div>
+      </section>
     </div>
-
-    <div id="manual-distance-fields" class="form-grid" hidden>
-      <label style="white-space: nowrap">Sample name
-        <input id="sample-name" name="sample_name" value="{{ construct_name }}">
-      </label>
-      <label style="white-space: nowrap">Calculated distance (nm)
-        <input id="calculated-distance" name="calculated_distance_nm" type="number" min="0" step="any">
-      </label>
-      <label style="white-space: nowrap">Distance error (nm)
-        <input id="distance-error" name="error_nm" type="number" min="0" step="any">
-      </label>
-      <label style="white-space: nowrap">Mean FRET efficiency E (optional)
-        <input name="mean_E" type="number" step="any" min="0" max="1">
-      </label>
-    </div>
-
-    <button class="button primary" type="submit">Analyze distances</button>
+    <button id="add-sample" class="button secondary" type="button">Add another sample</button>
+    <button class="button primary" type="submit">Analyze samples</button>
   </form>
 </section>
 
@@ -64,6 +80,13 @@
         <th>R<sub>0</sub> (nm)</th>
         <th>Ideal Distance (nm)</th>
         <th>Calculated Distance (nm)</th>
+        <th>ΔR (nm)</th>
+        <th>ΔR (%)</th>
+        {% if include_gaussian %}
+        <th>Histogram peak E</th>
+        <th>σ</th>
+        <th>Gaussian R²</th>
+        {% endif %}
       </tr>
     </thead>
     <tbody>
@@ -74,6 +97,13 @@
         <td>{{ "%.3f"|format(row.R0_nm) }}</td>
         <td>{{ "%.3f"|format(row.ideal_distance_nm) }}</td>
         <td>{{ "%.3f"|format(row.calculated_distance_nm) }} &plusmn; {{ "%.3f"|format(row.error_nm) }}</td>
+        <td>{{ "%+.3f"|format(row.delta_R_nm) }}</td>
+        <td>{{ "%+.2f"|format(row.delta_R_percent) }}%</td>
+        {% if include_gaussian %}
+        <td>{{ "%.6f"|format(row.histogram_peak_E) }}</td>
+        <td>{{ "%.6f"|format(row.histogram_sigma) }}</td>
+        <td>{% if row.histogram_R2 is not none %}{{ "%.4f"|format(row.histogram_R2) }}{% else %}N/A{% endif %}</td>
+        {% endif %}
       </tr>
       {% endfor %}
     </tbody>
@@ -81,13 +111,13 @@
 </section>
 
 <section class="card plot-card">
-  <h2>Plot 1 — FRET Histogram</h2>
-  <img src="{{ histogram_plot_url }}" alt="Bursts versus FRET efficiency histogram">
+  <h2>Plot 1 — Normalized FRET Histograms</h2>
+  <img src="{{ histogram_plot_url }}" alt="Overlaid normalized bursts versus FRET efficiency histograms">
 </section>
 
 <section class="card plot-card">
   <h2>Plot 2 — Distance Comparison</h2>
-  <img src="{{ distance_plot_url }}" alt="Calculated distance with error bars compared with ideal static Förster distance">
+  <img src="{{ distance_plot_url }}" alt="Calculated distances with error bars compared with ideal static Förster distances">
 </section>
 
 <div class="actions">
@@ -96,35 +126,59 @@
     <button class="button secondary" type="submit">Download CSV</button>
   </form>
   <form method="post" action="{{ url_for('download_smfret_plot') }}">
-    <input type="hidden" name="histogram_json" value="{{ histogram_json|forceescape }}">
+    <input type="hidden" name="histograms_json" value="{{ histograms_json|forceescape }}">
     <input type="hidden" name="results_json" value="{{ results_json|forceescape }}">
+    {% if include_gaussian %}<input type="hidden" name="include_gaussian" value="1">{% endif %}
     <button class="button secondary" type="submit">Download Plot (PNG)</button>
+  </form>
+  <form method="post" action="{{ url_for('download_smfret_plot_svg') }}">
+    <input type="hidden" name="histograms_json" value="{{ histograms_json|forceescape }}">
+    <input type="hidden" name="results_json" value="{{ results_json|forceescape }}">
+    {% if include_gaussian %}<input type="hidden" name="include_gaussian" value="1">{% endif %}
+    <button class="button secondary" type="submit">Download Plot (SVG)</button>
   </form>
 </div>
 {% endif %}
 
 <script>
   (() => {
-    const mode = document.getElementById("distance-mode");
-    const fileFields = document.getElementById("distance-file-fields");
-    const manualFields = document.getElementById("manual-distance-fields");
-    const distanceFile = document.getElementById("distance-file");
-    const manualInputs = [
-      document.getElementById("sample-name"),
-      document.getElementById("calculated-distance"),
-      document.getElementById("distance-error")
-    ];
+    const rows = document.getElementById("sample-rows");
+    const countInput = document.getElementById("sample-count");
 
-    function updateDistanceMode() {
-      const manual = mode.value === "manual";
-      fileFields.hidden = manual;
+    function updateMode(row) {
+      const manual = row.querySelector(".distance-mode").value === "manual";
+      const uploadFields = row.querySelector(".upload-fields");
+      const manualFields = row.querySelector(".manual-fields");
+      uploadFields.hidden = manual;
       manualFields.hidden = !manual;
-      distanceFile.required = !manual;
-      manualInputs.forEach((input) => { input.required = manual; });
+      uploadFields.querySelector("input").required = !manual;
+      manualFields.querySelectorAll("input").forEach((input, index) => {
+        input.required = manual && index < 3;
+      });
     }
 
-    mode.addEventListener("change", updateDistanceMode);
-    updateDistanceMode();
+    rows.addEventListener("change", (event) => {
+      if (event.target.matches(".distance-mode")) {
+        updateMode(event.target.closest(".sample-row"));
+      }
+    });
+    document.getElementById("add-sample").addEventListener("click", () => {
+      const index = rows.children.length;
+      const clone = rows.firstElementChild.cloneNode(true);
+      clone.dataset.index = index;
+      clone.querySelector("h3").textContent = `Sample ${index + 1}`;
+      clone.querySelectorAll("[data-base-name]").forEach((input) => {
+        input.name = `${input.dataset.baseName}_${index}`;
+        if (input.type === "file") input.value = "";
+        else if (input.dataset.baseName === "sample_name") input.value = `Sample ${index + 1}`;
+        else if (input.tagName === "INPUT") input.value = "";
+      });
+      clone.querySelector(".distance-mode").value = "upload";
+      rows.appendChild(clone);
+      countInput.value = rows.children.length;
+      updateMode(clone);
+    });
+    rows.querySelectorAll(".sample-row").forEach(updateMode);
   })();
 </script>
 {% endblock %}

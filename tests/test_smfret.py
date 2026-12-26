@@ -22,14 +22,23 @@ from smfret import (
 )
 
 
+HISTOGRAM_TEXT = (
+    "{0.38, 2, 0.01}\n"
+    "{0.40, 8, 0.01}\n"
+    "{0.42, 16, 0.01}\n"
+    "{0.44, 8, 0.01}\n"
+    "{0.46, 2, 0.01}\n"
+)
+
+
 class TestSmFret(unittest.TestCase):
-    def test_fret_distance(self):
+    def test_fret_distance_and_static_ideal_distance(self):
         self.assertAlmostEqual(fret_to_distance(0.5, 5.4), 5.4)
+        self.assertAlmostEqual(calculate_ideal_distance(0.5, 5.4), 5.4)
         with self.assertRaises(ValueError):
             fret_to_distance(0)
 
-    def test_static_ideal_distance_and_efficiency_validation(self):
-        self.assertAlmostEqual(calculate_ideal_distance(0.5, 5.4), 5.4)
+    def test_static_ideal_distance_rejects_invalid_efficiencies(self):
         for efficiency in (0, -0.1, 1, 1.1):
             with self.subTest(efficiency=efficiency):
                 with self.assertRaisesRegex(ValueError, "strictly between 0 and 1"):
@@ -42,7 +51,7 @@ class TestSmFret(unittest.TestCase):
         self.assertAlmostEqual(result["mean"], 0.7, delta=0.05)
         self.assertGreater(result["sigma"], 0)
 
-    def test_parse_histogram_mathematica_txt_with_crlf_and_blank_lines(self):
+    def test_parse_histogram_text_with_crlf_and_blank_lines(self):
         text = "\r\n { -0.195, 0, 0.01 }\r\n\r\n{0.425, 12, 0.01}\r\n"
         rows = parse_histogram_txt(StringIO(text))
         self.assertEqual(len(rows), 2)
@@ -50,7 +59,7 @@ class TestSmFret(unittest.TestCase):
         self.assertEqual(rows[0]["burst_count"], 0)
         self.assertAlmostEqual(rows[1]["bin_width"], 0.01)
 
-    def test_parse_distance_mathematica_txt_with_quotes_braces_and_crlf(self):
+    def test_parse_distance_text_with_quotes_and_crlf(self):
         text = (
             '\r\n {"p448+p388_glyc1.ptu", 0.428987, 6.652243, 0.176465}\r\n'
             '{"sample_two.ptu", 0.51, 5.8, 0.2}\r\n'
@@ -62,39 +71,39 @@ class TestSmFret(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["calculated_distance_nm"], 6.652243)
         self.assertAlmostEqual(rows[0]["error_nm"], 0.176465)
 
-    def test_parsers_reject_malformed_rows_clearly(self):
+    def test_parsers_reject_malformed_and_swapped_rows(self):
         with self.assertRaisesRegex(ValueError, "histogram row 1"):
             parse_histogram_txt("{0.2, not-a-number, 0.01}")
-        with self.assertRaisesRegex(ValueError, "distance row 1"):
-            parse_distance_txt('{"sample.ptu", 0.4, 6.0}')
+        with self.assertRaisesRegex(ValueError, "may be a distance file"):
+            parse_histogram_txt('{"sample.ptu", 0.4, 6.0, 0.2}')
+        with self.assertRaisesRegex(ValueError, "may be a histogram file"):
+            parse_distance_txt("{0.4, 10, 0.01}")
 
-    def test_fit_histogram_peak(self):
+    def test_fit_histogram_peak_reports_fit_quality(self):
         histogram = [
             {"bin_center": center, "burst_count": count, "bin_width": 0.01}
-            for center, count in ((0.38, 2), (0.40, 8), (0.42, 16), (0.44, 8), (0.46, 2))
+            for center, count in (
+                (0.38, 2), (0.40, 8), (0.42, 16), (0.44, 8), (0.46, 2)
+            )
         ]
         result = fit_histogram_peak(histogram)
         self.assertAlmostEqual(result["mean"], 0.42, delta=0.02)
+        self.assertTrue(result["fit_available"])
+        self.assertIsNotNone(result["r_squared"])
+        self.assertGreaterEqual(result["r_squared"], 0.0)
 
-    def test_manual_distance_route_falls_back_to_histogram_peak(self):
-        histogram_text = (
-            "{0.38, 2, 0.01}\n"
-            "{0.40, 8, 0.01}\n"
-            "{0.42, 16, 0.01}\n"
-            "{0.44, 8, 0.01}\n"
-            "{0.46, 2, 0.01}\n"
-        )
-        histogram_rows = parse_histogram_txt(histogram_text)
-        peak = fit_histogram_peak(histogram_rows)["mean"]
+    def test_manual_distance_uses_histogram_peak_when_mean_e_is_omitted(self):
+        peak = fit_histogram_peak(parse_histogram_txt(HISTOGRAM_TEXT))["mean"]
         response = app.test_client().post(
             "/smfret",
             data={
-                "histogram_file": (BytesIO(histogram_text.encode()), "histogram.txt"),
-                "distance_mode": "manual",
-                "sample_name": "manual-sample",
-                "calculated_distance_nm": "6.25",
-                "error_nm": "0.12",
-                "mean_E": "",
+                "sample_count": "1",
+                "histogram_file_0": (BytesIO(HISTOGRAM_TEXT.encode()), "histogram.txt"),
+                "distance_mode_0": "manual",
+                "sample_name_0": "manual-sample",
+                "calculated_distance_nm_0": "6.25",
+                "error_nm_0": "0.12",
+                "mean_E_0": "",
                 "r0": "5.4",
             },
             content_type="multipart/form-data",
@@ -106,103 +115,172 @@ class TestSmFret(unittest.TestCase):
         self.assertIn(f"{calculate_ideal_distance(peak, 5.4):.3f}", page)
         self.assertIn("6.250 &plusmn; 0.120", page)
 
-    def test_uploaded_distance_route_and_invalid_efficiency_message(self):
+    def test_multiple_uploaded_and_manual_samples_are_analyzed_together(self):
         client = app.test_client()
-        histogram = "{0.4, 2, 0.01}\n{0.5, 10, 0.01}\n{0.6, 2, 0.01}\n"
-        valid = client.post(
-            "/smfret",
-            data={
-                "histogram_file": (BytesIO(histogram.encode()), "hist.txt"),
-                "distance_file": (
-                    BytesIO(b'{"uploaded-sample.ptu", 0.45, 6.1, 0.2}\r\n'),
-                    "sample_Dist.txt",
-                ),
-                "distance_mode": "upload",
-                "r0": "5.4",
-            },
-            content_type="multipart/form-data",
+        second_histogram = (
+            "{0.48, 2, 0.01}\n{0.50, 8, 0.01}\n{0.52, 16, 0.01}\n"
+            "{0.54, 8, 0.01}\n{0.56, 2, 0.01}\n"
         )
-        self.assertEqual(valid.status_code, 200)
-        self.assertIn(b"uploaded-sample.ptu", valid.data)
-        self.assertIn(b"Download CSV", valid.data)
-        self.assertIn(b"Download Plot (PNG)", valid.data)
-
-        invalid = client.post(
-            "/smfret",
-            data={
-                "histogram_file": (BytesIO(histogram.encode()), "hist.txt"),
-                "distance_mode": "manual",
-                "sample_name": "invalid-E",
-                "calculated_distance_nm": "6",
-                "error_nm": "0.1",
-                "mean_E": "1",
-                "r0": "5.4",
-            },
-            content_type="multipart/form-data",
-        )
-        self.assertEqual(invalid.status_code, 200)
-        self.assertIn(b"Mean FRET efficiency must be strictly between 0 and 1", invalid.data)
-
-    def test_download_csv_includes_requested_columns(self):
-        client = app.test_client()
         response = client.post(
-            "/smfret/download",
+            "/smfret",
             data={
-                "results_json": (
-                    '[{"sample_name":"x","ideal_distance_nm":5.4,'
-                    '"calculated_distance_nm":5.5,"error_nm":0.1,'
-                    '"mean_E":0.5,"R0_nm":5.4}]'
+                "sample_count": "2",
+                "r0": "5.4",
+                "include_gaussian": "1",
+                "histogram_file_0": (BytesIO(HISTOGRAM_TEXT.encode()), "hist_one.txt"),
+                "distance_mode_0": "upload",
+                "distance_file_0": (
+                    BytesIO(b'{"uploaded-sample.ptu", 0.42, 6.1, 0.2}\r\n'),
+                    "sample_one_Dist.txt",
                 ),
+                "histogram_file_1": (BytesIO(second_histogram.encode()), "hist_two.txt"),
+                "distance_mode_1": "manual",
+                "sample_name_1": "manual-two",
+                "calculated_distance_nm_1": "5.8",
+                "error_nm_1": "0.15",
+                "mean_E_1": "0.52",
             },
+            content_type="multipart/form-data",
+        )
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("uploaded-sample.ptu", page)
+        self.assertIn("manual-two", page)
+        self.assertIn("ΔR (nm)", page)
+        self.assertIn("Gaussian R²", page)
+        self.assertIn("Normalized FRET Histograms", page)
+        self.assertIn("Download Plot (SVG)", page)
+        self.assertIn("name=\"histograms_json\"", page)
+
+    def test_invalid_efficiency_and_swapped_upload_show_clear_errors(self):
+        client = app.test_client()
+        invalid_e = client.post(
+            "/smfret",
+            data={
+                "sample_count": "1",
+                "histogram_file_0": (BytesIO(HISTOGRAM_TEXT.encode()), "hist.txt"),
+                "distance_mode_0": "manual",
+                "sample_name_0": "invalid-E",
+                "calculated_distance_nm_0": "6",
+                "error_nm_0": "0.1",
+                "mean_E_0": "1",
+                "r0": "5.4",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertIn(b"Mean FRET efficiency must be strictly between 0 and 1", invalid_e.data)
+
+        swapped = client.post(
+            "/smfret",
+            data={
+                "sample_count": "1",
+                "histogram_file_0": (
+                    BytesIO(b'{"swapped.ptu", 0.4, 6.0, 0.2}\n'),
+                    "wrong_histogram.txt",
+                ),
+                "distance_mode_0": "manual",
+                "sample_name_0": "x",
+                "calculated_distance_nm_0": "6",
+                "error_nm_0": "0.1",
+                "r0": "5.4",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertIn(b"may be a distance file", swapped.data)
+
+        swapped_distance = client.post(
+            "/smfret",
+            data={
+                "sample_count": "1",
+                "histogram_file_0": (BytesIO(HISTOGRAM_TEXT.encode()), "valid_histogram.txt"),
+                "distance_mode_0": "upload",
+                "distance_file_0": (
+                    BytesIO(b"{0.4, 10, 0.01}\n"),
+                    "wrong_distance.txt",
+                ),
+                "r0": "5.4",
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertIn(b"may be a histogram file", swapped_distance.data)
+
+    def test_download_csv_includes_delta_columns(self):
+        row = {
+            "sample_name": "x",
+            "ideal_distance_nm": 5.4,
+            "calculated_distance_nm": 5.5,
+            "error_nm": 0.1,
+            "delta_R_nm": 0.1,
+            "delta_R_percent": 100 * 0.1 / 5.4,
+            "mean_E": 0.5,
+            "R0_nm": 5.4,
+            "histogram_peak_E": 0.5,
+            "histogram_sigma": 0.05,
+            "histogram_R2": 0.98,
+        }
+        response = app.test_client().post(
+            "/smfret/download",
+            data={"results_json": json.dumps([row])},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn(
-            b"sample_name,ideal_distance_nm,calculated_distance_nm,error_nm,mean_E,R0_nm",
-            response.data,
-        )
+        self.assertIn(b"delta_R_nm,delta_R_percent", response.data)
+        self.assertIn(b"x,5.4,5.5,0.1,0.1", response.data)
 
-    def test_download_plot_returns_png(self):
-        histogram = [
-            {"bin_center": center, "burst_count": count, "bin_width": 0.01}
-            for center, count in ((0.38, 2), (0.40, 8), (0.42, 16), (0.44, 8), (0.46, 2))
-        ]
-        result = [{
+    def test_png_and_editable_svg_downloads(self):
+        rows = parse_histogram_txt(HISTOGRAM_TEXT)
+        histogram = {
+            "sample_name": "sample.ptu",
+            "rows": rows,
+            "fit": fit_histogram_peak(rows),
+        }
+        ideal = calculate_ideal_distance(0.42, 5.4)
+        result = {
             "sample_name": "sample.ptu",
             "mean_E": 0.42,
             "R0_nm": 5.4,
-            "ideal_distance_nm": calculate_ideal_distance(0.42, 5.4),
+            "ideal_distance_nm": ideal,
             "calculated_distance_nm": 6.2,
             "error_nm": 0.1,
-        }]
-        response = app.test_client().post(
-            "/smfret/download-plot",
-            data={
-                "histogram_json": json.dumps(histogram),
-                "results_json": json.dumps(result),
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.mimetype, "image/png")
-        self.assertTrue(response.data.startswith(b"\x89PNG\r\n\x1a\n"))
+            "delta_R_nm": 6.2 - ideal,
+            "delta_R_percent": (6.2 - ideal) / ideal * 100,
+            "histogram_peak_E": 0.42,
+            "histogram_sigma": 0.02,
+            "histogram_R2": 0.99,
+            "histogram_index": 0,
+        }
+        data = {
+            "histograms_json": json.dumps([histogram]),
+            "results_json": json.dumps([result]),
+            "include_gaussian": "1",
+        }
+        client = app.test_client()
+        png = client.post("/smfret/download-plot", data=data)
+        self.assertEqual(png.status_code, 200)
+        self.assertEqual(png.mimetype, "image/png")
+        self.assertTrue(png.data.startswith(b"\x89PNG\r\n\x1a\n"))
 
-    def test_wlc_model(self):
-        result = wlc_model(10, 1)
-        self.assertGreater(result, 0)
+        svg = client.post("/smfret/download-plot-svg", data=data)
+        self.assertEqual(svg.status_code, 200)
+        self.assertEqual(svg.mimetype, "image/svg+xml")
+        self.assertIn(b"<svg", svg.data)
+        self.assertIn(b"<text", svg.data)
+
+    def test_example_route_loads_two_sample_pairs(self):
+        response = app.test_client().get("/smfret?example=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"p448+p388_glyc1.ptu", response.data)
+        self.assertIn(b"p448+p388_unglycosylated.ptu", response.data)
+        self.assertIn(b"Normalized FRET Histograms", response.data)
+        self.assertIn(b"Distance Comparison", response.data)
+
+    def test_wlc_model_and_load_sample_csv(self):
+        self.assertGreater(wlc_model(10, 1), 0)
         with self.assertRaises(ValueError):
             wlc_model(-1, 1)
-
-    def test_load_sample_csv(self):
         sample_path = PROJECT_ROOT / "sample_data" / "sample_smfret.csv"
         rows = load_smfret_csv(sample_path)
         self.assertEqual(len(rows), 18)
         self.assertEqual(rows[0]["construct"], "PTS-50")
-
-    def test_example_route_loads_both_sample_text_files(self):
-        response = app.test_client().get("/smfret?example=1")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(b"p448+p388_glyc1.ptu", response.data)
-        self.assertIn(b"FRET Histogram", response.data)
-        self.assertIn(b"Distance Comparison", response.data)
 
 
 if __name__ == "__main__":

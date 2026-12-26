@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import gcd
 from typing import Iterable, Optional
 
 
@@ -83,23 +84,55 @@ def sequence_composition(sequence: str) -> dict:
     }
 
 
-def calculate_sequence_metrics(sequence: str) -> dict:
+def calculate_sequence_metrics(
+    sequence: str,
+    motifs: Optional[Iterable[str]] = None,
+    cysteine_state: str = "reduced",
+) -> dict:
     sequence = validate_sequence(sequence)
+    cysteine_state = cysteine_state.lower()
+    if cysteine_state not in {"reduced", "oxidized"}:
+        raise ValueError("Cysteine state must be 'reduced' or 'oxidized'")
+    cysteine_count = sequence.count("C")
     molecular_weight = (
         sum(AMINO_ACID_MASSES[aa] for aa in sequence) + 18.01528
     )
     extinction = sum(
-        {"W": 5500, "Y": 1490, "C": 125}.get(aa, 0)
+        {"W": 5500, "Y": 1490}.get(aa, 0)
         for aa in sequence
     )
+    if cysteine_state == "oxidized":
+        extinction += 125 * (cysteine_count // 2)
+    composition = sequence_composition(sequence)
+    serine_count = composition["S_count"]
+    threonine_count = composition["T_count"]
+    common_divisor = gcd(serine_count, threonine_count)
+    if threonine_count == 0:
+        st_ratio = "N/A"
+    elif common_divisor:
+        st_ratio = f"{serine_count // common_divisor}:{threonine_count // common_divisor}"
+    motif_counts = {}
+    motif_values = motifs.split(",") if isinstance(motifs, str) else motifs or []
+    for motif in motif_values:
+        clean_motif = validate_sequence(motif)
+        motif_counts[clean_motif] = sum(
+            1 for index in range(len(sequence) - len(clean_motif) + 1)
+            if sequence[index:index + len(clean_motif)] == clean_motif
+        )
     return {
         "sequence": sequence,
         "length": len(sequence),
+        "cysteine_count": cysteine_count,
+        "C_count": cysteine_count,
+        "S_T_ratio": st_ratio,
+        "ST_ratio": st_ratio,
+        "cysteine_state": cysteine_state,
+        "motif_counts": motif_counts,
         "molecular_weight_da": molecular_weight,
         "molecular_weight_kda": molecular_weight / 1000.0,
         "extinction_coefficient": extinction,
         "epsilon280": extinction,
-        **sequence_composition(sequence),
+        **composition,
         "net_charge": estimate_net_charge(sequence),
     }
 

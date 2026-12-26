@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import matplotlib
+from openpyxl import Workbook
 
 import numpy as np
 from openpyxl import load_workbook
@@ -18,6 +19,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+matplotlib.rcParams["svg.fonttype"] = "none"
 from flask import (
     Flask,
     Response,
@@ -40,6 +42,7 @@ from labeling import (
     DYE_PRESETS,
     calculate_dol,
     calculate_protein_concentration,
+    normalize_dol_result,
     plan_reaction,
 )
 from smfret import (
@@ -58,6 +61,8 @@ BASE_DIR = Path(__file__).resolve().parent
 SAMPLE_CSV = BASE_DIR / "sample_data" / "sample_smfret.csv"
 SAMPLE_HISTOGRAM = BASE_DIR / "sample_data" / "sample_smfret_histogram.txt"
 SAMPLE_DISTANCE = BASE_DIR / "sample_data" / "sample_smfret_Dist.txt"
+SAMPLE_HISTOGRAM_UNGLYCOSYLATED = BASE_DIR / "sample_data" / "sample_smfret_unglycosylated_histogram.txt"
+SAMPLE_DISTANCE_UNGLYCOSYLATED = BASE_DIR / "sample_data" / "sample_smfret_unglycosylated_Dist.txt"
 
 
 def _float(value, default):
@@ -141,6 +146,8 @@ def design():
         "mutant_to": "",
         "fraction": "0.5",
         "scaffold": "none",
+        "motifs": "",
+        "cysteine_state": "reduced",
     }
     return render_template(
         "design.html",
@@ -162,10 +169,15 @@ def calculate_design():
         "mutant_to": request.form.get("mutant_to", "").upper(),
         "fraction": request.form.get("fraction", ""),
         "scaffold": request.form.get("scaffold", "none"),
+        "motifs": request.form.get("motifs", ""),
+        "cysteine_state": request.form.get("cysteine_state", "reduced"),
     }
     try:
         if form["scaffold"] not in SCAFFOLDS:
             raise ValueError("Select a valid scaffold option")
+        if form["cysteine_state"] not in {"reduced", "oxidized"}:
+            raise ValueError("Select reduced or oxidized cysteine state")
+        motifs = [motif.strip() for motif in form["motifs"].split(",") if motif.strip()]
         sources = []
         if form["sequence"].strip():
             sources.append({
@@ -193,7 +205,9 @@ def calculate_design():
         mutants = []
         for source in sources:
             source_metrics = calculate_sequence_metrics(
-                apply_scaffold(source["sequence"], form["scaffold"])
+                apply_scaffold(source["sequence"], form["scaffold"]),
+                motifs=motifs,
+                cysteine_state=form["cysteine_state"],
             )
             source_metrics["name"] = source["name"]
             constructs.append(source_metrics)
@@ -204,7 +218,11 @@ def calculate_design():
             ):
                 mutant_sequence = apply_scaffold(mutant["sequence"], form["scaffold"])
                 mutants.append({
-                    **calculate_sequence_metrics(mutant_sequence),
+                    **calculate_sequence_metrics(
+                        mutant_sequence,
+                        motifs=motifs,
+                        cysteine_state=form["cysteine_state"],
+                    ),
                     "name": f"{source['name']} - {mutant['name']}",
                 })
         return render_template(
@@ -239,8 +257,10 @@ def design_example():
         "mutant_to": "A",
         "fraction": "0.5",
         "scaffold": "none",
+        "motifs": "",
+        "cysteine_state": "reduced",
     }
-    metrics = calculate_sequence_metrics(sequence)
+    metrics = calculate_sequence_metrics(sequence, cysteine_state=form["cysteine_state"])
     metrics["name"] = form["construct_name"]
     return render_template(
         "design.html",
@@ -259,15 +279,44 @@ def send_to_labeling():
     name = request.form.get("construct_name", "PTS construct")
     try:
         metrics = calculate_sequence_metrics(sequence)
+        molecular_weight = request.form.get("molecular_weight_da")
+        epsilon280 = request.form.get("epsilon280")
+        if molecular_weight:
+            molecular_weight = round(float(molecular_weight), 2)
+        else:
+            molecular_weight = round(metrics["molecular_weight_da"], 2)
+        if epsilon280:
+            epsilon280 = float(epsilon280)
+        else:
+            epsilon280 = metrics["epsilon280"]
         session["labeling_handoff"] = {
             "name": name,
             "sequence": metrics["sequence"],
-            "epsilon280": metrics["epsilon280"],
-            "molecular_weight_da": metrics["molecular_weight_da"],
+            "epsilon280": epsilon280,
+            "molecular_weight_da": molecular_weight,
         }
-    except ValueError:
+    except (ValueError, TypeError):
         session["labeling_handoff"] = {"name": name, "sequence": sequence, "epsilon280": 0, "molecular_weight_da": 0}
     return redirect(url_for("labeling"))
+
+
+@app.get("/design/download-template")
+def download_design_template():
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Constructs"
+    worksheet.append(["name", "sequence"])
+    worksheet.append(["PTS-example-1", "PTSPTSPT"])
+    worksheet.append(["PTS-example-2", "TSPTPTSP"])
+    output = io.BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return send_file(
+        output,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="pts_construct_template.xlsx",
+    )
 
 
 @app.post("/design/download-csv")
@@ -332,6 +381,7 @@ def labeling():
         "dye_epsilon": str(DYE_PRESETS["Alexa Fluor 488"]["epsilon_dye"]),
         "cf280": str(DYE_PRESETS["Alexa Fluor 488"]["cf280"]),
         "path_length": "1.0",
+        "number_of_sites": "1",
     }
     state = session.get("labeling_calculations", {})
     values = {**defaults, **state.get("values", {})}
@@ -346,8 +396,10 @@ def labeling():
                 "stock_path_length",
                 "molecular_weight_da",
             ),
+            "use_stock": ("stock_concentration_um",),
             "reaction": ("protein_um", "volume_ul", "dye_mm", "target_ratio"),
             "dol": (
+                "construct_name",
                 "dye_preset",
                 "a280",
                 "adye",
@@ -355,6 +407,18 @@ def labeling():
                 "dye_epsilon",
                 "cf280",
                 "path_length",
+                "number_of_sites",
+            ),
+            "add_to_batch": (
+                "construct_name",
+                "dye_preset",
+                "a280",
+                "adye",
+                "protein_epsilon",
+                "dye_epsilon",
+                "cf280",
+                "path_length",
+                "number_of_sites",
             ),
         }
         action = request.form.get("action")
@@ -364,10 +428,19 @@ def labeling():
             for field in action_fields[action]:
                 if field in request.form:
                     values[field] = request.form[field]
+            error_key = "dol" if action == "add_to_batch" else action
             errors.pop("page", None)
-            errors.pop(action, None)
+            errors.pop(error_key, None)
             try:
-                if action == "stock":
+                if action == "use_stock":
+                    stock_concentration = _required_float(
+                        values["stock_concentration_um"],
+                        "Stock protein concentration",
+                    )
+                    if stock_concentration <= 0:
+                        raise ValueError("Stock protein concentration must be positive.")
+                    values["protein_um"] = f"{stock_concentration:.2f}"
+                elif action == "stock":
                     molecular_weight = (
                         _required_float(values["molecular_weight_da"], "Molecular weight")
                         if values["molecular_weight_da"].strip()
@@ -397,7 +470,7 @@ def labeling():
                         preset = DYE_PRESETS[preset_name]
                         values["dye_epsilon"] = str(preset["epsilon_dye"])
                         values["cf280"] = str(preset["cf280"])
-                    results["dol"] = calculate_dol(
+                    dol_result = calculate_dol(
                         _required_float(values["a280"], "A280"),
                         _required_float(values["adye"], "Dye absorbance"),
                         _required_float(
@@ -407,18 +480,52 @@ def labeling():
                         _required_float(values["dye_epsilon"], "Dye extinction coefficient"),
                         _required_float(values["cf280"], "CF280"),
                         _required_float(values["path_length"], "Path length"),
+                        int(values["number_of_sites"]),
                     )
+                    results["dol"] = dol_result
+                    if action == "add_to_batch":
+                        batch = session.get("labeling_batch", [])
+                        batch.append(normalize_dol_result({
+                            "sample_name": values["construct_name"] or "Labeled sample",
+                            "dye": values["dye_preset"],
+                            "number_of_sites": dol_result["number_of_sites"],
+                            "protein_concentration_um": dol_result["protein_concentration_um"],
+                            "dye_concentration_um": dol_result["dye_concentration_um"],
+                            "protein_dye_ratio": dol_result["protein_dye_ratio"],
+                            "dol_percent": dol_result["dol_percent"],
+                            "status": dol_result["status"],
+                            "target_dol_percent": dol_result["target_dol_percent"],
+                            "lower_optimal_dol_percent": dol_result["lower_optimal_dol_percent"],
+                            "upper_optimal_dol_percent": dol_result["upper_optimal_dol_percent"],
+                        }))
+                        session["labeling_batch"] = batch
             except (ValueError, TypeError) as exc:
-                results.pop(action, None)
-                errors[action] = str(exc)
+                if action != "use_stock":
+                    results.pop(error_key, None)
+                errors[error_key] = str(exc)
             else:
-                errors.pop(action, None)
+                errors.pop(error_key, None)
 
         session["labeling_calculations"] = {
             "values": values,
             "results": results,
             "errors": errors,
         }
+
+    dol_result = normalize_dol_result(results.get("dol"))
+    if dol_result is not None:
+        results["dol"] = dol_result
+        session["labeling_calculations"] = {
+            "values": values,
+            "results": results,
+            "errors": errors,
+        }
+    batch = [
+        normalize_dol_result(row)
+        for row in session.get("labeling_batch", [])
+    ]
+    if batch:
+        session["labeling_batch"] = batch
 
     selected_preset = DYE_PRESETS.get(values["dye_preset"], DYE_PRESETS["Alexa Fluor 488"])
     dye_absorbance_wavelength = selected_preset["peak_wavelength_nm"] or None
@@ -429,7 +536,8 @@ def labeling():
         dye_absorbance_wavelength=dye_absorbance_wavelength,
         stock_result=results.get("stock"),
         protocol=results.get("reaction"),
-        dol=results.get("dol"),
+        dol=dol_result,
+        batch=batch,
         stock_error=errors.get("stock"),
         reaction_error=errors.get("reaction"),
         dol_error=errors.get("dol"),
@@ -456,6 +564,7 @@ def labeling_example():
         "dye_epsilon": "73000",
         "cf280": "0.11",
         "path_length": "1.0",
+        "number_of_sites": "1",
     }
     session["labeling_calculations"] = {
         "values": values,
@@ -503,6 +612,38 @@ def download_labeling_csv():
     return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=labeling.csv"})
 
 
+@app.post("/labeling/download-batch")
+def download_labeling_batch_csv():
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "sample_name",
+        "dye",
+        "number_of_sites",
+        "protein_concentration_um",
+        "dye_concentration_um",
+        "protein_dye_ratio",
+        "DOL_percent",
+        "status",
+    ])
+    for row in session.get("labeling_batch", []):
+        writer.writerow([
+            row["sample_name"],
+            row["dye"],
+            row["number_of_sites"],
+            row["protein_concentration_um"],
+            row["dye_concentration_um"],
+            row["protein_dye_ratio"],
+            row["dol_percent"],
+            row["status"],
+        ])
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=labeling_batch.csv"},
+    )
+
+
 def _figure_data_uri(figure):
     output = io.BytesIO()
     figure.savefig(output, format="png", dpi=120)
@@ -510,182 +651,280 @@ def _figure_data_uri(figure):
     return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def _histogram_figure(histogram_rows, results, gaussian_fit):
-    centers = [row["bin_center"] for row in histogram_rows]
-    counts = [row["burst_count"] for row in histogram_rows]
-    widths = [row["bin_width"] for row in histogram_rows]
-    figure, axis = plt.subplots(figsize=(8, 4))
-    axis.bar(centers, counts, width=widths, align="center", color="#6baed6", edgecolor="white")
-    marked_means = sorted({
-        row["mean_E"] for row in results if row.get("mean_E") is not None
-    })
-    for index, mean_e in enumerate(marked_means):
-        axis.axvline(
-            mean_e,
-            color="#d62728",
-            linestyle="--",
-            label="Mean E" if index == 0 else None,
+def _draw_histogram(axis, histograms, results, include_gaussian=False):
+    colors = plt.get_cmap("tab10")
+    for index, histogram in enumerate(histograms):
+        rows = histogram["rows"]
+        centers = np.asarray([row["bin_center"] for row in rows], dtype=float)
+        counts = np.asarray([row["burst_count"] for row in rows], dtype=float)
+        widths = [row["bin_width"] for row in rows]
+        total = float(np.sum(counts))
+        if total <= 0:
+            continue
+        color = colors(index % 10)
+        axis.bar(
+            centers,
+            counts / total,
+            width=widths,
+            align="center",
+            alpha=0.38,
+            edgecolor=color,
+            color=color,
+            label=histogram["sample_name"],
         )
-    if gaussian_fit and gaussian_fit.get("fit_available"):
-        x_values = np.linspace(min(centers), max(centers), 300)
-        axis.plot(
-            x_values,
-            gaussian(x_values, gaussian_fit["mean"], gaussian_fit["sigma"], gaussian_fit["amplitude"]),
-            color="#17324d",
-            linewidth=2,
-            label="Gaussian fit",
+        fit = histogram["fit"]
+        if include_gaussian and fit.get("fit_available"):
+            x_values = np.linspace(float(np.min(centers)), float(np.max(centers)), 300)
+            axis.plot(
+                x_values,
+                gaussian(x_values, fit["mean"], fit["sigma"], fit["amplitude"] / total),
+                color=color,
+                linewidth=2,
+                linestyle="-",
+            )
+
+    for index, row in enumerate(results):
+        axis.axvline(
+            row["mean_E"],
+            color=colors(index % 10),
+            linestyle="--",
+            linewidth=1.2,
+            label=f'{row["sample_name"]} mean E',
         )
     axis.set_xlabel("FRET Efficiency")
-    axis.set_ylabel("Bursts")
-    axis.set_title("FRET Histogram")
-    if marked_means or (gaussian_fit and gaussian_fit.get("fit_available")):
-        axis.legend()
+    axis.set_ylabel("Normalized bursts (fraction)")
+    axis.set_title("Normalized FRET Histograms")
+    if histograms or results:
+        axis.legend(fontsize="small")
     axis.grid(axis="y", alpha=0.2)
+
+
+def _histogram_figure(histograms, results, include_gaussian=False):
+    figure, axis = plt.subplots(figsize=(9, 4.5))
+    _draw_histogram(axis, histograms, results, include_gaussian)
     figure.tight_layout()
     return figure
 
 
-def _distance_figure(results):
-    figure, axis = plt.subplots(figsize=(8, 4))
+def _draw_distance(axis, results):
     positions = np.arange(len(results), dtype=float)
     offset = 0.18
-    calculated = [row["calculated_distance_nm"] for row in results]
-    errors = [row["error_nm"] for row in results]
-    ideal = [row["ideal_distance_nm"] for row in results]
     axis.errorbar(
         positions - offset,
-        calculated,
-        yerr=errors,
+        [row["calculated_distance_nm"] for row in results],
+        yerr=[row["error_nm"] for row in results],
         fmt="o",
         capsize=5,
         color="#2563eb",
-        label="Calculated distance",
+        label="Calculated distance (± error)",
     )
-    axis.scatter(positions + offset, ideal, marker="D", color="#e67e22", label="Ideal static Förster distance")
+    axis.scatter(
+        positions + offset,
+        [row["ideal_distance_nm"] for row in results],
+        marker="D",
+        color="#e67e22",
+        label="Ideal static Förster distance",
+    )
     axis.set_xticks(positions, [row["sample_name"] for row in results], rotation=20, ha="right")
     axis.set_ylabel("Distance (nm)")
     axis.set_title("Calculated and Ideal Distance Comparison")
     axis.legend()
     axis.grid(axis="y", alpha=0.2)
+
+
+def _distance_figure(results):
+    figure, axis = plt.subplots(figsize=(9, 4.5))
+    _draw_distance(axis, results)
     figure.tight_layout()
     return figure
 
 
-def _smfret_page(histogram_rows=None, results=None, gaussian_fit=None, r0="5.4", error=None):
-    histogram_rows = histogram_rows or []
+def _combined_smfret_figure(histograms, results, include_gaussian=False):
+    figure, (histogram_axis, distance_axis) = plt.subplots(2, 1, figsize=(10, 8))
+    _draw_histogram(histogram_axis, histograms, results, include_gaussian)
+    _draw_distance(distance_axis, results)
+    figure.tight_layout()
+    return figure
+
+
+def _smfret_page(histograms=None, results=None, include_gaussian=False, r0="5.4", error=None):
+    histograms = histograms or []
     results = results or []
     histogram_plot_url = None
     distance_plot_url = None
-    if histogram_rows and results:
+    if histograms and results:
         histogram_plot_url = _figure_data_uri(
-            _histogram_figure(histogram_rows, results, gaussian_fit)
+            _histogram_figure(histograms, results, include_gaussian)
         )
         distance_plot_url = _figure_data_uri(_distance_figure(results))
     return render_template(
         "smfret.html",
         construct_name=session.get("smfret_handoff", {}).get("name", "PTS sample"),
         r0=r0,
-        histogram_rows=histogram_rows,
+        histograms=histograms,
         results=results,
+        include_gaussian=include_gaussian,
         histogram_plot_url=histogram_plot_url,
         distance_plot_url=distance_plot_url,
-        histogram_json=json.dumps(histogram_rows),
+        histograms_json=json.dumps(histograms),
         results_json=json.dumps(results),
         error=error,
     )
+
+
+def _analyze_smFRET_pair(histogram_source, histogram_filename, distance_mode, distance_source,
+                         manual, r0_value, histogram_index, include_gaussian):
+    if Path(histogram_filename).suffix.lower() != ".txt":
+        raise ValueError("FRET histogram must be a .txt file.")
+    try:
+        histogram_rows = parse_histogram_txt(histogram_source)
+    except ValueError as exc:
+        raise ValueError(f"Histogram '{histogram_filename}': {exc}") from exc
+    fit = fit_histogram_peak(histogram_rows)
+    counts_total = sum(row["burst_count"] for row in histogram_rows)
+    if counts_total <= 0:
+        raise ValueError(f"Histogram '{histogram_filename}' has no positive burst counts.")
+
+    histogram = {
+        "sample_name": Path(histogram_filename).stem,
+        "rows": histogram_rows,
+        "fit": fit,
+    }
+    if distance_mode == "upload":
+        if not distance_source:
+            raise ValueError(f"Upload a calculated distance .txt file for {histogram['sample_name']}.")
+        distance_filename = getattr(distance_source, "filename", None)
+        if distance_filename is None:
+            distance_filename = getattr(distance_source, "name", "")
+        if distance_filename and Path(distance_filename).suffix.lower() != ".txt":
+            raise ValueError("Calculated distance data must be a .txt file.")
+        try:
+            source_stream = getattr(distance_source, "stream", distance_source)
+            distance_rows = parse_distance_txt(source_stream)
+        except ValueError as exc:
+            raise ValueError(f"Distance file '{distance_filename}': {exc}") from exc
+    elif distance_mode == "manual":
+        sample_name = (manual.get("sample_name") or "").strip()
+        if not sample_name:
+            raise ValueError("Enter a sample name for each manual distance.")
+        try:
+            mean_e_text = (manual.get("mean_E") or "").strip()
+            mean_e = float(mean_e_text) if mean_e_text else None
+            distance_nm = float(manual.get("calculated_distance_nm") or "")
+            error_nm = float(manual.get("error_nm") or "")
+        except ValueError as exc:
+            raise ValueError("Manual distance and error must be numeric; mean E is optional.") from exc
+        if not np.isfinite(distance_nm) or distance_nm <= 0:
+            raise ValueError("Calculated distance must be a positive finite number.")
+        if not np.isfinite(error_nm) or error_nm < 0:
+            raise ValueError("Distance error must be a non-negative finite number.")
+        if mean_e is not None and not np.isfinite(mean_e):
+            raise ValueError("Mean FRET efficiency must be finite.")
+        distance_rows = [{
+            "sample_name": sample_name,
+            "mean_E": mean_e,
+            "calculated_distance_nm": distance_nm,
+            "error_nm": error_nm,
+        }]
+    else:
+        raise ValueError("Choose upload or manual distance entry for each sample.")
+
+    results = []
+    for distance_row in distance_rows:
+        mean_e = distance_row["mean_E"] if distance_row["mean_E"] is not None else fit["mean"]
+        ideal_distance = calculate_ideal_distance(mean_e, r0_value)
+        calculated_distance = distance_row["calculated_distance_nm"]
+        delta = calculated_distance - ideal_distance
+        results.append({
+            **distance_row,
+            "mean_E": mean_e,
+            "ideal_distance_nm": ideal_distance,
+            "R0_nm": r0_value,
+            "delta_R_nm": delta,
+            "delta_R_percent": delta / ideal_distance * 100.0,
+            "histogram_index": histogram_index,
+            "histogram_peak_E": fit["mean"],
+            "histogram_sigma": fit["sigma"],
+            "histogram_R2": fit["r_squared"],
+        })
+    if results:
+        histogram["sample_name"] = results[0]["sample_name"]
+    return histogram, results
 
 
 @app.route("/smfret", methods=["GET", "POST"])
 def smfret():
     handoff = session.get("smfret_handoff", {})
     r0 = request.form.get("r0", handoff.get("r0", "5.4"))
-    histogram_rows = []
+    histograms = []
     results = []
-    gaussian_fit = None
+    include_gaussian = False
     error = None
 
     try:
         if request.method == "POST":
             r0_value = _required_float(r0, "Förster radius R0")
-            if r0_value <= 0:
-                raise ValueError("Förster radius R0 must be positive.")
-            histogram_file = request.files.get("histogram_file")
-            if not histogram_file or not histogram_file.filename:
-                raise ValueError("Upload a FRET histogram .txt file.")
-            if Path(histogram_file.filename).suffix.lower() != ".txt":
-                raise ValueError("FRET histogram must be a .txt file.")
-            histogram_rows = parse_histogram_txt(histogram_file.stream)
-            gaussian_fit = fit_histogram_peak(histogram_rows)
+            if not np.isfinite(r0_value) or r0_value <= 0:
+                raise ValueError("Förster radius R0 must be positive and finite.")
+            include_gaussian = request.form.get("include_gaussian") == "1"
+            try:
+                sample_count = int(request.form.get("sample_count", "1"))
+            except ValueError as exc:
+                raise ValueError("Invalid number of sample entries.") from exc
+            if sample_count < 1:
+                raise ValueError("Add at least one sample pair.")
 
-            distance_mode = request.form.get("distance_mode", "upload")
-            if distance_mode == "upload":
-                distance_file = request.files.get("distance_file")
-                if not distance_file or not distance_file.filename:
-                    raise ValueError("Upload a calculated distance .txt file.")
-                if Path(distance_file.filename).suffix.lower() != ".txt":
-                    raise ValueError("Calculated distance data must be a .txt file.")
-                distance_rows = parse_distance_txt(distance_file.stream)
-            elif distance_mode == "manual":
-                sample_name = request.form.get("sample_name", "").strip()
-                if not sample_name:
-                    raise ValueError("Enter a sample name for the manual distance.")
-                mean_e_text = request.form.get("mean_E", "").strip()
-                try:
-                    mean_e = float(mean_e_text) if mean_e_text else None
-                    distance_nm = float(request.form.get("calculated_distance_nm", ""))
-                    error_nm = float(request.form.get("error_nm", ""))
-                except ValueError as exc:
-                    raise ValueError("Manual distance and error must be numeric; mean E is optional.") from exc
-                if not np.isfinite(distance_nm) or distance_nm <= 0:
-                    raise ValueError("Calculated distance must be a positive finite number.")
-                if not np.isfinite(error_nm) or error_nm < 0:
-                    raise ValueError("Distance error must be a non-negative finite number.")
-                distance_rows = [{
-                    "sample_name": sample_name,
-                    "mean_E": mean_e,
-                    "calculated_distance_nm": distance_nm,
-                    "error_nm": error_nm,
-                }]
-            else:
-                raise ValueError("Choose upload or manual distance entry.")
-
-            for distance_row in distance_rows:
-                mean_e = (
-                    distance_row["mean_E"]
-                    if distance_row["mean_E"] is not None
-                    else gaussian_fit["mean"]
+            for index in range(sample_count):
+                histogram_file = request.files.get(f"histogram_file_{index}")
+                if not histogram_file or not histogram_file.filename:
+                    raise ValueError(f"Upload a FRET histogram .txt file for sample {index + 1}.")
+                mode = request.form.get(f"distance_mode_{index}", "upload")
+                distance_file = request.files.get(f"distance_file_{index}")
+                manual = {
+                    "sample_name": request.form.get(f"sample_name_{index}", ""),
+                    "calculated_distance_nm": request.form.get(f"calculated_distance_nm_{index}", ""),
+                    "error_nm": request.form.get(f"error_nm_{index}", ""),
+                    "mean_E": request.form.get(f"mean_E_{index}", ""),
+                }
+                histogram, sample_results = _analyze_smFRET_pair(
+                    histogram_file.stream,
+                    histogram_file.filename,
+                    mode,
+                    distance_file,
+                    manual,
+                    r0_value,
+                    index,
+                    include_gaussian,
                 )
-                ideal_distance = calculate_ideal_distance(mean_e, r0_value)
-                results.append({
-                    **distance_row,
-                    "mean_E": mean_e,
-                    "ideal_distance_nm": ideal_distance,
-                    "R0_nm": r0_value,
-                })
+                histograms.append(histogram)
+                results.extend(sample_results)
         elif request.args.get("example") == "1":
             r0_value = float(r0)
-            histogram_rows = parse_histogram_txt(SAMPLE_HISTOGRAM)
-            gaussian_fit = fit_histogram_peak(histogram_rows)
-            distance_rows = parse_distance_txt(SAMPLE_DISTANCE)
-            for distance_row in distance_rows:
-                mean_e = (
-                    distance_row["mean_E"]
-                    if distance_row["mean_E"] is not None
-                    else gaussian_fit["mean"]
-                )
-                results.append({
-                    **distance_row,
-                    "mean_E": mean_e,
-                    "ideal_distance_nm": calculate_ideal_distance(mean_e, r0_value),
-                    "R0_nm": r0_value,
-                })
+            examples = [
+                (SAMPLE_HISTOGRAM, SAMPLE_DISTANCE),
+                (SAMPLE_HISTOGRAM_UNGLYCOSYLATED, SAMPLE_DISTANCE_UNGLYCOSYLATED),
+            ]
+            for index, (histogram_path, distance_path) in enumerate(examples):
+                with histogram_path.open("r", encoding="utf-8") as histogram_source:
+                    with distance_path.open("r", encoding="utf-8") as distance_source:
+                        histogram, sample_results = _analyze_smFRET_pair(
+                            histogram_source,
+                            histogram_path.name,
+                            "upload",
+                            distance_source,
+                            {},
+                            r0_value,
+                            index,
+                            False,
+                        )
+                histograms.append(histogram)
+                results.extend(sample_results)
     except (ValueError, UnicodeDecodeError, OSError) as exc:
         error = str(exc)
-        histogram_rows = []
+        histograms = []
         results = []
-        gaussian_fit = None
 
-    return _smfret_page(histogram_rows, results, gaussian_fit, r0, error)
+    return _smfret_page(histograms, results, include_gaussian, r0, error)
 
 
 @app.post("/smfret/example")
@@ -706,8 +945,13 @@ def download_smfret_csv():
         "ideal_distance_nm",
         "calculated_distance_nm",
         "error_nm",
+        "delta_R_nm",
+        "delta_R_percent",
         "mean_E",
         "R0_nm",
+        "histogram_peak_E",
+        "histogram_sigma",
+        "histogram_R2",
     ])
     for row in results:
         writer.writerow([
@@ -715,67 +959,51 @@ def download_smfret_csv():
             row["ideal_distance_nm"],
             row["calculated_distance_nm"],
             row["error_nm"],
+            row["delta_R_nm"],
+            row["delta_R_percent"],
             row["mean_E"],
             row["R0_nm"],
+            row.get("histogram_peak_E"),
+            row.get("histogram_sigma"),
+            row.get("histogram_R2"),
         ])
     return Response(output.getvalue(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=smfret_results.csv"})
 
 
-@app.post("/smfret/download-plot")
-def download_smfret_plot():
+def _download_smfret_plot(image_format):
     try:
-        histogram_rows = json.loads(request.form.get("histogram_json", "[]"))
+        histograms = json.loads(request.form.get("histograms_json", "[]"))
         results = json.loads(request.form.get("results_json", "[]"))
     except json.JSONDecodeError as exc:
         raise ValueError("Invalid smFRET plot data.") from exc
-    if not histogram_rows or not results:
+    if not histograms or not results:
         raise ValueError("Histogram and distance results are required to create the plot.")
-    gaussian_fit = fit_histogram_peak(histogram_rows)
-    figure, (histogram_axis, distance_axis) = plt.subplots(2, 1, figsize=(9, 8))
-    centers = [row["bin_center"] for row in histogram_rows]
-    counts = [row["burst_count"] for row in histogram_rows]
-    widths = [row["bin_width"] for row in histogram_rows]
-    histogram_axis.bar(centers, counts, width=widths, align="center", color="#6baed6", edgecolor="white")
-    for index, mean_e in enumerate(sorted({row["mean_E"] for row in results})):
-        histogram_axis.axvline(mean_e, color="#d62728", linestyle="--", label="Mean E" if index == 0 else None)
-    if gaussian_fit["fit_available"]:
-        x_values = np.linspace(min(centers), max(centers), 300)
-        histogram_axis.plot(
-            x_values,
-            gaussian(x_values, gaussian_fit["mean"], gaussian_fit["sigma"], gaussian_fit["amplitude"]),
-            color="#17324d",
-            label="Gaussian fit",
-        )
-    histogram_axis.set_xlabel("FRET Efficiency")
-    histogram_axis.set_ylabel("Bursts")
-    histogram_axis.set_title("FRET Histogram")
-    if gaussian_fit["fit_available"] or results:
-        histogram_axis.legend()
-    positions = np.arange(len(results), dtype=float)
-    distance_axis.errorbar(
-        positions - 0.18,
-        [row["calculated_distance_nm"] for row in results],
-        yerr=[row["error_nm"] for row in results],
-        fmt="o",
-        capsize=5,
-        label="Calculated distance",
-    )
-    distance_axis.scatter(
-        positions + 0.18,
-        [row["ideal_distance_nm"] for row in results],
-        marker="D",
-        label="Ideal static Förster distance",
-    )
-    distance_axis.set_xticks(positions, [row["sample_name"] for row in results], rotation=20, ha="right")
-    distance_axis.set_ylabel("Distance (nm)")
-    distance_axis.set_title("Calculated and Ideal Distance Comparison")
-    distance_axis.legend()
-    figure.tight_layout()
+    include_gaussian = request.form.get("include_gaussian") == "1"
+    figure = _combined_smfret_figure(histograms, results, include_gaussian)
     output = io.BytesIO()
-    figure.savefig(output, format="png", dpi=150)
+    figure.savefig(output, format=image_format, dpi=150)
     plt.close(figure)
+    if image_format == "png":
+        mimetype, extension = "image/png", "png"
+    else:
+        mimetype, extension = "image/svg+xml", "svg"
     output.seek(0)
-    return send_file(output, mimetype="image/png", as_attachment=True, download_name="smfret_plot.png")
+    return send_file(
+        output,
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=f"smfret_plot.{extension}",
+    )
+
+
+@app.post("/smfret/download-plot")
+def download_smfret_plot():
+    return _download_smfret_plot("png")
+
+
+@app.post("/smfret/download-plot-svg")
+def download_smfret_plot_svg():
+    return _download_smfret_plot("svg")
 
 
 if __name__ == "__main__":

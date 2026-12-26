@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Labeling &amp; QC - PTS-FRET Studio{% endblock %}
 {% block content %}
+<style>
+  main label { white-space: nowrap; }
+</style>
 <section class="workflow-heading">
   <div><p class="step-kicker">Step 2</p><h1>Labeling &amp; QC Planner</h1></div>
   <form method="post" action="{{ url_for('labeling_example') }}">
@@ -41,6 +44,11 @@
       <div><dt>Mass concentration</dt><dd>{{ "%.3f"|format(stock_result.concentration_mg_ml) }} mg/mL</dd></div>
       {% endif %}
     </dl>
+    <form method="post" action="{{ url_for('labeling') }}">
+      <input type="hidden" name="action" value="use_stock">
+      <input type="hidden" name="stock_concentration_um" value="{{ stock_result.protein_concentration_um }}">
+      <button class="button secondary" type="submit">Use stock concentration in Reaction Planner</button>
+    </form>
     {% endif %}
   </section>
 
@@ -71,6 +79,9 @@
       <div><dt>Buffer</dt><dd>{{ "%.2f"|format(protocol.buffer_volume_ul) }} &micro;L</dd></div>
       <div><dt>Final DMSO (100% DMSO dye stock)</dt><dd>{{ "%.2f"|format(protocol.dmso_percent) }}%</dd></div>
     </dl>
+    {% if protocol.dye_volume_warning %}
+    <div class="alert warning" role="alert">Dye volume is below 1.0 &micro;L. Prepare a working dilution for accurate pipetting.</div>
+    {% endif %}
     {% if protocol.dmso_warning %}<div class="alert warning">Final DMSO exceeds 5%.</div>{% endif %}
     {% endif %}
   </section>
@@ -78,7 +89,7 @@
   <section class="card">
     <h2>Card C — Post-Labeling Concentration &amp; DOL Calculator</h2>
     <form method="post" action="{{ url_for('labeling') }}">
-      <input type="hidden" name="action" value="dol">
+      <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
       <label>Dye
         <select id="dye-preset" name="dye_preset">
           {% for preset_name in presets %}
@@ -100,25 +111,64 @@
           <input id="dye-epsilon" name="dye_epsilon" type="number" min="0" step="any" value="{{ form.dye_epsilon }}" {% if form.dye_preset != "Custom Dye" %}readonly{% endif %} required>
         </label>
         <label>CF<sub>280</sub>
+          <span class="help-tip" tabindex="0" role="img" title="The dye correction factor removes the dye's absorbance contribution at 280 nm from the protein measurement." aria-label="CF280: dye correction factor for absorbance contribution at 280 nanometers">?</span>
           <input id="cf280" name="cf280" type="number" min="0" step="any" value="{{ form.cf280 }}" {% if form.dye_preset != "Custom Dye" %}readonly{% endif %} required>
         </label>
         <label>Path length (cm)
           <input name="path_length" type="number" min="0" step="any" value="{{ form.path_length }}" required>
         </label>
+        <label>Number of labeling sites
+          <select name="number_of_sites">
+            <option value="1" {% if form.number_of_sites == "1" %}selected{% endif %}>1</option>
+            <option value="2" {% if form.number_of_sites == "2" %}selected{% endif %}>2</option>
+          </select>
+        </label>
       </div>
-      <button class="button primary" type="submit">Calculate post-labeling results</button>
+      <div class="actions">
+        <button class="button primary" type="submit" name="action" value="dol">Calculate post-labeling results</button>
+        <button class="button next" type="submit" name="action" value="add_to_batch">Add to Batch</button>
+      </div>
     </form>
     {% if dol %}
     <dl class="metric-grid compact result-grid">
       <div><dt>Final protein concentration</dt><dd>{{ "%.2f"|format(dol.protein_concentration_um) }} &micro;M</dd></div>
       <div><dt>Final dye concentration</dt><dd>{{ "%.2f"|format(dol.dye_concentration_um) }} &micro;M</dd></div>
       <div><dt>Protein:Dye ratio</dt><dd>{{ dol.protein_dye_ratio }}</dd></div>
-      <div><dt>DOL</dt><dd>{{ "%.2f"|format(dol.dol_percent) }}%</dd></div>
+      <div><dt>DOL <span class="help-tip" tabindex="0" role="img" title="Degree of labeling: dye molecules per protein molecule, expressed as a percentage." aria-label="DOL: degree of labeling, dye molecules per protein molecule expressed as a percentage">?</span></dt><dd>{{ "%.2f"|format(dol.dol_percent) }}%</dd></div>
+      <div><dt>Optimal target range</dt><dd>{{ "%.0f"|format(dol.get("lower_optimal_dol_percent", 50 * (dol.get("number_of_sites", 1)|int))) }}–{{ "%.0f"|format(dol.get("upper_optimal_dol_percent", 150 * (dol.get("number_of_sites", 1)|int))) }}%</dd></div>
     </dl>
     <div class="dol-result"><strong>{{ dol.status }}</strong></div>
     {% endif %}
   </section>
 </div>
+
+{% if batch %}
+<section class="card table-card">
+  <h2>Labeled Sample Batch</h2>
+  <table>
+    <thead>
+      <tr><th>Sample</th><th>Dye</th><th>Sites</th><th>Protein (&micro;M)</th><th>Dye (&micro;M)</th><th>Protein:Dye</th><th>DOL (%) <span class="help-tip" tabindex="0" role="img" title="Degree of labeling: dye molecules per protein molecule, expressed as a percentage." aria-label="DOL: degree of labeling, dye molecules per protein molecule expressed as a percentage">?</span></th><th>QC status</th></tr>
+    </thead>
+    <tbody>
+      {% for sample in batch %}
+      <tr>
+        <td>{{ sample.sample_name }}</td>
+        <td>{{ sample.dye }}</td>
+        <td>{{ sample.number_of_sites }}</td>
+        <td>{{ "%.2f"|format(sample.protein_concentration_um) }}</td>
+        <td>{{ "%.2f"|format(sample.dye_concentration_um) }}</td>
+        <td>{{ sample.protein_dye_ratio }}</td>
+        <td>{{ "%.2f"|format(sample.dol_percent) }}</td>
+        <td>{{ sample.status }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="{{ url_for('download_labeling_batch_csv') }}">
+    <button class="button secondary" type="submit">Export Batch CSV</button>
+  </form>
+</section>
+{% endif %}
 
 {% if protocol or dol %}
 <div class="actions">

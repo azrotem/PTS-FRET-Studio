@@ -9,6 +9,7 @@
   <form method="post" action="{{ url_for('design_example') }}">
     <button class="button secondary" type="submit">Load Example</button>
   </form>
+  <a class="button secondary" href="{{ url_for('download_design_template') }}">Download Excel Template</a>
 </section>
 
 {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
@@ -21,6 +22,7 @@
         <input name="construct_name" value="{{ form.construct_name }}">
       </label>
       <label>PTS amino acid sequence
+        <span class="help-tip" tabindex="0" role="img" title="PTS means a proline-, threonine-, and serine-rich sequence segment." aria-label="PTS: a proline-, threonine-, and serine-rich sequence segment">?</span>
         <textarea name="sequence" rows="6" placeholder="Enter a sequence, or upload an Excel file">{{ form.sequence }}</textarea>
       </label>
       <label>Scaffold
@@ -28,6 +30,15 @@
           <option value="none" {% if form.scaffold == "none" %}selected{% endif %}>None (PTS only)</option>
           <option value="hek" {% if form.scaffold == "hek" %}selected{% endif %}>HEK scaffold</option>
           <option value="bac" {% if form.scaffold == "bac" %}selected{% endif %}>bac scaffold</option>
+        </select>
+      </label>
+      <label>Motifs to count (comma-separated)
+        <input name="motifs" value="{{ form.motifs }}" placeholder="PTTT, TPTP">
+      </label>
+      <label>Cysteine state for &epsilon;<sub>280</sub>
+        <select name="cysteine_state">
+          <option value="reduced" {% if form.cysteine_state == "reduced" %}selected{% endif %}>Reduced</option>
+          <option value="oxidized" {% if form.cysteine_state == "oxidized" %}selected{% endif %}>Oxidized (disulfide-bonded)</option>
         </select>
       </label>
       <label>Excel constructs (.xlsx)
@@ -61,7 +72,13 @@
         <div><dt>Molecular weight</dt><dd>{{ "%.2f"|format(metrics.molecular_weight_kda) }} kDa</dd></div>
         <div><dt>&epsilon;<sub>280</sub></dt><dd>{{ "%.0f"|format(metrics.extinction_coefficient) }} M<sup>-1</sup>cm<sup>-1</sup></dd></div>
         <div><dt>P / T / S</dt><dd>{{ metrics.P_count }} / {{ metrics.T_count }} / {{ metrics.S_count }}</dd></div>
+        <div><dt>S:T ratio</dt><dd>{{ metrics.S_T_ratio }}</dd></div>
+        <div><dt>Cysteine (C) count</dt><dd>{{ metrics.cysteine_count }}</dd></div>
         <div><dt>PTS content</dt><dd>{{ "%.1f"|format(metrics.PTS_percent) }}%</dd></div>
+        <div><dt>Cysteine state</dt><dd>{{ metrics.cysteine_state }}</dd></div>
+        {% if metrics.motif_counts %}
+        <div><dt>Motif counts</dt><dd>{% for motif, count in metrics.motif_counts.items() %}{{ motif }}: {{ count }}{% if not loop.last %}; {% endif %}{% endfor %}</dd></div>
+        {% endif %}
       </dl>
       <div class="composition-bar" title="P/T/S composition">
         <span class="proline" style="width: {{ metrics.P_percent }}%"></span>
@@ -76,19 +93,31 @@
   </section>
 </div>
 
-{% if constructs|length > 1 %}
+{% if constructs %}
 <section class="card table-card">
-  <h2>Uploaded constructs</h2>
+  <h2>Construct results</h2>
   <table>
-    <thead><tr><th>Construct</th><th>Length</th><th>P / T / S</th><th>MW (kDa)</th><th>Final sequence</th></tr></thead>
+    <thead><tr><th>Construct</th><th>Length</th><th>P / T / S</th><th>S:T</th><th>C</th><th>MW (kDa)</th><th>&epsilon;<sub>280</sub></th><th>Final sequence</th><th>Next step</th></tr></thead>
     <tbody>
       {% for construct in constructs %}
       <tr>
         <td>{{ construct.name }}</td>
         <td>{{ construct.length }}</td>
         <td>{{ construct.P_count }} / {{ construct.T_count }} / {{ construct.S_count }}</td>
+        <td>{{ construct.S_T_ratio }}</td>
+        <td>{{ construct.cysteine_count }}</td>
         <td>{{ "%.2f"|format(construct.molecular_weight_kda) }}</td>
+        <td>{{ "%.0f"|format(construct.epsilon280) }}</td>
         <td class="sequence-cell">{{ construct.sequence }}</td>
+        <td>
+          <form method="post" action="{{ url_for('send_to_labeling') }}">
+            <input type="hidden" name="final_sequence" value="{{ construct.sequence }}">
+            <input type="hidden" name="construct_name" value="{{ construct.name }}">
+            <input type="hidden" name="molecular_weight_da" value="{{ '%.2f'|format(construct.molecular_weight_da) }}">
+            <input type="hidden" name="epsilon280" value="{{ construct.epsilon280 }}">
+            <button class="button next" type="submit">Send to Labeling</button>
+          </form>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
@@ -100,10 +129,25 @@
 <section class="card table-card">
   <h2>Construct comparison</h2>
   <table>
-    <thead><tr><th>Name</th><th>Length</th><th>P%</th><th>T%</th><th>S%</th><th>MW (kDa)</th><th>Final sequence</th></tr></thead>
+    <thead><tr><th>Name</th><th>Length</th><th>P%</th><th>T%</th><th>S%</th><th>S:T</th><th>C</th><th>MW (kDa)</th><th>&epsilon;<sub>280</sub></th><th>Final sequence</th><th>Next step</th></tr></thead>
     <tbody>
       {% for mutant in mutants %}
-      <tr><td>{{ mutant.name }}</td><td>{{ mutant.length }}</td><td>{{ "%.1f"|format(mutant.P_percent) }}</td><td>{{ "%.1f"|format(mutant.T_percent) }}</td><td>{{ "%.1f"|format(mutant.S_percent) }}</td><td>{{ "%.2f"|format(mutant.molecular_weight_kda) }}</td><td class="sequence-cell">{{ mutant.sequence }}</td></tr>
+      <tr>
+        <td>{{ mutant.name }}</td><td>{{ mutant.length }}</td>
+        <td>{{ "%.1f"|format(mutant.P_percent) }}</td><td>{{ "%.1f"|format(mutant.T_percent) }}</td>
+        <td>{{ "%.1f"|format(mutant.S_percent) }}</td><td>{{ mutant.S_T_ratio }}</td>
+        <td>{{ mutant.cysteine_count }}</td><td>{{ "%.2f"|format(mutant.molecular_weight_kda) }}</td>
+        <td>{{ "%.0f"|format(mutant.epsilon280) }}</td><td class="sequence-cell">{{ mutant.sequence }}</td>
+        <td>
+          <form method="post" action="{{ url_for('send_to_labeling') }}">
+            <input type="hidden" name="final_sequence" value="{{ mutant.sequence }}">
+            <input type="hidden" name="construct_name" value="{{ mutant.name }}">
+            <input type="hidden" name="molecular_weight_da" value="{{ '%.2f'|format(mutant.molecular_weight_da) }}">
+            <input type="hidden" name="epsilon280" value="{{ mutant.epsilon280 }}">
+            <button class="button next" type="submit">Send to Labeling</button>
+          </form>
+        </td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>
@@ -124,7 +168,9 @@
   </form>
   <form method="post" action="{{ url_for('send_to_labeling') }}">
     <input type="hidden" name="final_sequence" value="{{ metrics.sequence }}">
-    <input type="hidden" name="construct_name" value="{{ form.construct_name }}">
+    <input type="hidden" name="construct_name" value="{{ metrics.name }}">
+    <input type="hidden" name="molecular_weight_da" value="{{ '%.2f'|format(metrics.molecular_weight_da) }}">
+    <input type="hidden" name="epsilon280" value="{{ metrics.epsilon280 }}">
     <button class="button next" type="submit">Send to Labeling &rarr;</button>
   </form>
   {% endif %}

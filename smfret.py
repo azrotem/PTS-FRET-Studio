@@ -73,6 +73,11 @@ def parse_histogram_txt(source: str | Path | TextIO) -> list[dict]:
             raise ValueError(f"Malformed histogram row {line_number}: expected {{center, count, width}}.")
         values = [value.strip() for value in line[1:-1].split(",")]
         if len(values) != 3:
+            if len(values) == 4:
+                raise ValueError(
+                    f"Malformed histogram row {line_number}: found 4 fields; "
+                    "this may be a distance file (histograms require 3 numeric fields)."
+                )
             raise ValueError(f"Malformed histogram row {line_number}: expected exactly 3 numeric values.")
         try:
             center, count, width = (float(value) for value in values)
@@ -108,6 +113,11 @@ def parse_distance_txt(source: str | Path | TextIO) -> list[dict]:
         except csv.Error as exc:
             raise ValueError(f"Malformed distance row {line_number}: could not parse values.") from exc
         if len(values) != 4:
+            if len(values) == 3:
+                raise ValueError(
+                    f"Malformed distance row {line_number}: found 3 fields; "
+                    "this may be a histogram file (distance rows require 4 fields)."
+                )
             raise ValueError(f"Malformed distance row {line_number}: expected exactly 4 values.")
         sample_name = values[0].strip().strip('"').strip("'")
         if not sample_name:
@@ -138,7 +148,9 @@ def fit_histogram_peak(histogram_rows: Iterable[dict]) -> dict:
     """Fit a Gaussian to histogram bins and return its peak efficiency."""
     centers = np.asarray([row["bin_center"] for row in histogram_rows], dtype=float)
     counts = np.asarray([row["burst_count"] for row in histogram_rows], dtype=float)
-    valid = np.isfinite(centers) & np.isfinite(counts) & (counts > 0)
+    finite = np.isfinite(centers) & np.isfinite(counts)
+    all_centers, all_counts = centers[finite], counts[finite]
+    valid = finite & (counts > 0)
     if not np.any(valid):
         raise ValueError("Histogram has no positive burst counts to fit.")
     centers, counts = centers[valid], counts[valid]
@@ -150,6 +162,7 @@ def fit_histogram_peak(histogram_rows: Iterable[dict]) -> dict:
             "sigma": 0.0,
             "amplitude": float(counts[peak_index]),
             "fit_available": False,
+            "r_squared": None,
         }
 
     weighted_mean = float(np.average(centers, weights=counts))
@@ -164,11 +177,16 @@ def fit_histogram_peak(histogram_rows: Iterable[dict]) -> dict:
             maxfev=10000,
         )
         mean, sigma, amplitude = (float(value) for value in params)
+        fitted_counts = gaussian(all_centers, mean, sigma, amplitude)
+        residual_sum = float(np.sum((all_counts - fitted_counts) ** 2))
+        total_sum = float(np.sum((all_counts - np.mean(all_counts)) ** 2))
+        r_squared = 1.0 - residual_sum / total_sum if total_sum > 0 else 1.0
         return {
             "mean": mean,
             "sigma": abs(sigma),
             "amplitude": amplitude,
             "fit_available": True,
+            "r_squared": r_squared,
         }
     except (RuntimeError, ValueError, FloatingPointError):
         return {
@@ -176,6 +194,7 @@ def fit_histogram_peak(histogram_rows: Iterable[dict]) -> dict:
             "sigma": 0.0,
             "amplitude": float(counts[peak_index]),
             "fit_available": False,
+            "r_squared": None,
         }
 
 
