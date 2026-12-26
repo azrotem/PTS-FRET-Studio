@@ -90,8 +90,6 @@ Examples are for demonstrating the workflow and are not experimental recommendat
    python app.py
    ```
 
-Open the URL printed in the terminal (usually `http://127.0.0.1:5000`) and use the top navigation bar to open any tab.
-
 ---
 
 ## Running Tests
